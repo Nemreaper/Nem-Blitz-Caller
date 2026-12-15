@@ -1,0 +1,8 @@
+## Interface: 120107
+## Title: Nem: Blitz Bridge
+## Notes: Pre-gate Battleground Blitz comp exporter for Nem: Blitz Caller (/nbc)
+## Author: Nem
+## Version: 1.0.0
+## Category: PvP
+
+NemBlitzBridge.lua

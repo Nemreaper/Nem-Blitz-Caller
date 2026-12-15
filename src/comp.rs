@@ -1,0 +1,434 @@
+//! Team model and the helpers that pick players for jobs.
+
+use crate::specs::{spec, Role, Spec, SPECS};
+
+pub const MAX_TEAM: usize = 8;
+
+/// Up to 8 spec ids (with optional player names from NemBlitzBridge) plus optional enemy intel.
+#[derive(Clone, Default, PartialEq, Eq, Debug, Hash)]
+pub struct Team {
+    ids: Vec<u8>,
+    names: Vec<Option<String>>,
+    pub enemy_stealth: u8,
+    pub enemy_knocks: u8,
+}
+
+impl Team {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[cfg(test)]
+    pub fn from_ids(ids: &[u8]) -> Self {
+        let taken: Vec<u8> = ids.iter().copied().take(MAX_TEAM).collect();
+        let names = vec![None; taken.len()];
+        Self { ids: taken, names, enemy_stealth: 0, enemy_knocks: 0 }
+    }
+
+    pub fn add(&mut self, id: u8) -> bool {
+        self.add_named(id, None)
+    }
+
+    pub fn add_named(&mut self, id: u8, name: Option<String>) -> bool {
+        if self.ids.len() < MAX_TEAM {
+            self.ids.push(id);
+            self.names.push(name.filter(|s| !s.is_empty()));
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn name(&self, slot: usize) -> Option<&str> {
+        self.names.get(slot).and_then(|n| n.as_deref())
+    }
+
+    pub fn remove(&mut self, slot: usize) {
+        if slot < self.ids.len() {
+            self.ids.remove(slot);
+            if slot < self.names.len() {
+                self.names.remove(slot);
+            }
+        }
+    }
+
+    /// Removes the last occurrence of `id` from the roster.
+    pub fn remove_last_spec(&mut self, id: u8) -> bool {
+        if let Some(pos) = self.ids.iter().rposition(|&x| x == id) {
+            self.remove(pos);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Counts how many roster slots currently hold `id`.
+    pub fn count_spec(&self, id: u8) -> usize {
+        self.ids.iter().filter(|&&x| x == id).count()
+    }
+
+    pub fn clear(&mut self) {
+        self.ids.clear();
+        self.names.clear();
+        self.enemy_stealth = 0;
+        self.enemy_knocks = 0;
+    }
+
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    pub fn ids(&self) -> &[u8] {
+        &self.ids
+    }
+
+    pub fn spec(&self, slot: usize) -> &'static Spec {
+        spec(self.ids[slot])
+    }
+
+    /// How many members share this slot's spec.
+    pub fn same_spec_count(&self, slot: usize) -> usize {
+        let id = self.ids[slot];
+        self.ids.iter().filter(|&&x| x == id).count()
+    }
+
+    pub fn slots_where(&self, f: impl Fn(&Spec) -> bool) -> Vec<usize> {
+        (0..self.len()).filter(|&i| f(self.spec(i))).collect()
+    }
+
+    pub fn healers(&self) -> Vec<usize> {
+        self.slots_where(|s| s.role == Role::Healer)
+    }
+
+    pub fn tanks(&self) -> Vec<usize> {
+        self.slots_where(|s| s.role == Role::Tank)
+    }
+
+    pub fn summary(&self) -> Summary {
+        let mut sm = Summary::default();
+        for i in 0..self.len() {
+            let s = self.spec(i);
+            match s.role {
+                Role::Healer => sm.healers += 1,
+                Role::Tank => sm.tanks += 1,
+                Role::Melee => {
+                    sm.dps += 1;
+                    sm.melee += 1
+                }
+                Role::Ranged => {
+                    sm.dps += 1;
+                    sm.ranged += 1
+                }
+            }
+            if s.stealth >= 3 {
+                sm.stealth += 1;
+            }
+        }
+        sm.unknown = MAX_TEAM - self.len();
+        sm
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Summary {
+    pub healers: usize,
+    pub tanks: usize,
+    pub dps: usize,
+    pub melee: usize,
+    pub ranged: usize,
+    pub stealth: usize,
+    /// Slots not entered yet.
+    pub unknown: usize,
+}
+
+/// Whether the DPS lean hard one way. Tanks and healers do not count.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lean {
+    Melee,
+    Ranged,
+    Mixed,
+}
+
+impl Summary {
+    /// Heavy melee or heavy ranged: at least 4 DPS of one kind and at most 1 of the other.
+    /// Unknown slots count as the other kind, so a partial team only leans once it is certain.
+    pub fn lean(&self) -> Lean {
+        if self.melee >= 4 && self.ranged + self.unknown <= 1 {
+            Lean::Melee
+        } else if self.ranged >= 4 && self.melee + self.unknown <= 1 {
+            Lean::Ranged
+        } else {
+            Lean::Mixed
+        }
+    }
+}
+
+/// Hands out team slots to jobs so no player gets two jobs.
+pub struct Picker<'a> {
+    team: &'a Team,
+    used: [bool; MAX_TEAM],
+}
+
+impl<'a> Picker<'a> {
+    pub fn new(team: &'a Team) -> Self {
+        Self { team, used: [false; MAX_TEAM] }
+    }
+
+    /// Takes the unused slot passing `filter` with the highest `key`.
+    /// Ties go to the earliest slot, so results are deterministic.
+    pub fn take(&mut self, filter: impl Fn(&Spec) -> bool, key: impl Fn(&Spec) -> i32) -> Option<usize> {
+        let best = self.peek(filter, key);
+        if let Some(i) = best {
+            self.used[i] = true;
+        }
+        best
+    }
+
+    /// Same choice as `take`, without using the slot.
+    pub fn peek(&self, filter: impl Fn(&Spec) -> bool, key: impl Fn(&Spec) -> i32) -> Option<usize> {
+        let mut best: Option<(usize, i32)> = None;
+        for i in 0..self.team.len() {
+            if self.used[i] {
+                continue;
+            }
+            let s = self.team.spec(i);
+            if !filter(s) {
+                continue;
+            }
+            let k = key(s);
+            if best.is_none_or(|(_, bk)| k > bk) {
+                best = Some((i, k));
+            }
+        }
+        best.map(|(i, _)| i)
+    }
+
+    pub fn take_n(&mut self, n: usize, filter: impl Fn(&Spec) -> bool, key: impl Fn(&Spec) -> i32) -> Vec<usize> {
+        let mut out = Vec::new();
+        while out.len() < n {
+            match self.take(&filter, &key) {
+                Some(i) => out.push(i),
+                None => break,
+            }
+        }
+        out
+    }
+
+    /// Like `take`, but on a partial team only when the pick would most likely
+    /// still hold once the empty slots are filled. `need` is how many unknown
+    /// players would have to beat this pick to push it out of the job (1 for a
+    /// single job, 3 for the first of 3 orb carriers). On a full team this is `take`.
+    pub fn take_if_sure(&mut self, filter: impl Fn(&Spec) -> bool, key: impl Fn(&Spec) -> i32, need: usize) -> Option<usize> {
+        let i = self.peek(&filter, &key)?;
+        if !self.holds_up(&filter, &key, key(self.team.spec(i)), need) {
+            return None;
+        }
+        self.used[i] = true;
+        Some(i)
+    }
+
+    pub fn take_sure(&mut self, filter: impl Fn(&Spec) -> bool, key: impl Fn(&Spec) -> i32) -> Option<usize> {
+        self.take_if_sure(filter, key, 1)
+    }
+
+    /// Up to `n` sure picks, best first. Stops at the first pick that would not hold.
+    pub fn take_n_sure(&mut self, n: usize, filter: impl Fn(&Spec) -> bool, key: impl Fn(&Spec) -> i32) -> Vec<usize> {
+        let mut out = Vec::new();
+        while out.len() < n {
+            match self.take_if_sure(&filter, &key, n - out.len()) {
+                Some(i) => out.push(i),
+                None => break,
+            }
+        }
+        out
+    }
+
+    /// Chance that fewer than `need` of the unknown slots hold a spec that passes
+    /// `filter` and beats key `k`, with each unknown drawn evenly from the specs
+    /// the team can still add (no second tank, no third healer). True at 50% or more.
+    fn holds_up(&self, filter: &impl Fn(&Spec) -> bool, key: &impl Fn(&Spec) -> i32, k: i32, need: usize) -> bool {
+        let unknown = MAX_TEAM - self.team.len();
+        if unknown == 0 {
+            return true;
+        }
+        let no_tanks = !self.team.tanks().is_empty();
+        let no_healers = self.team.healers().len() >= 2;
+        let pool = SPECS.iter().filter(|s| !(no_tanks && s.role == Role::Tank) && !(no_healers && s.role == Role::Healer));
+        let (mut size, mut beat) = (0usize, 0usize);
+        for s in pool {
+            size += 1;
+            if filter(s) && key(s) > k {
+                beat += 1;
+            }
+        }
+        let f = beat as f64 / size as f64;
+        // P(X < need) for X ~ Binomial(unknown, f).
+        let mut p = 0.0;
+        let mut choose = 1.0;
+        for x in 0..need.min(unknown + 1) {
+            if x > 0 {
+                choose = choose * (unknown - x + 1) as f64 / x as f64;
+            }
+            p += choose * f.powi(x as i32) * (1.0 - f).powi((unknown - x) as i32);
+        }
+        p >= 0.5
+    }
+
+    /// Unused slots, in team order.
+    pub fn rest(&self) -> Vec<usize> {
+        (0..self.team.len()).filter(|&i| !self.used[i]).collect()
+    }
+
+    #[allow(dead_code)]
+    pub fn rest_where(&self, f: impl Fn(&Spec) -> bool) -> Vec<usize> {
+        self.rest().into_iter().filter(|&i| f(self.team.spec(i))).collect()
+    }
+}
+
+fn plural(short: &str) -> String {
+    format!("{short}s")
+}
+
+/// Chat name for one player: "Sub Rogue", or "Jaina" / "1 Frost Mage" when duplicated.
+pub fn one(team: &Team, slot: usize) -> String {
+    let s = team.spec(slot);
+    if team.same_spec_count(slot) > 1 {
+        if let Some(nm) = team.name(slot) {
+            nm.to_string()
+        } else {
+            format!("1 {}", s.short)
+        }
+    } else {
+        s.short.to_string()
+    }
+}
+
+/// Chat name for a group of players using natural English joining:
+/// "Resto Druid and both Frost Mages", "Resto Druid, Jaina, and Khadgar",
+/// "all 3 Arms Warriors", "2 BM Hunters". Uses player name when picking 1 of a duplicate spec.
+pub fn group(team: &Team, slots: &[usize]) -> String {
+    let mut seen: Vec<u8> = Vec::new();
+    let mut parts: Vec<String> = Vec::new();
+    for &slot in slots {
+        let id = team.ids()[slot];
+        if seen.contains(&id) {
+            continue;
+        }
+        seen.push(id);
+        let matching: Vec<usize> = slots.iter().copied().filter(|&x| team.ids()[x] == id).collect();
+        let n = matching.len();
+        let total = team.same_spec_count(slot);
+        let short = spec(id).short;
+        let part = match (n, total) {
+            (1, 1) => short.to_string(),
+            (1, _) => {
+                if let Some(nm) = team.name(matching[0]) {
+                    nm.to_string()
+                } else {
+                    format!("1 {short}")
+                }
+            }
+            (2, 2) => format!("both {}", plural(short)),
+            (n, t) if n == t => format!("all {n} {}", plural(short)),
+            (n, _) => format!("{n} {}", plural(short)),
+        };
+        parts.push(part);
+    }
+    match parts.len() {
+        0 => String::new(),
+        1 => parts.into_iter().next().unwrap(),
+        2 => format!("{} and {}", parts[0], parts[1]),
+        _ => {
+            let last = parts.pop().unwrap();
+            format!("{}, and {last}", parts.join(", "))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::specs::SPECS;
+
+    fn id(short: &str) -> u8 {
+        SPECS.iter().position(|s| s.short == short).unwrap() as u8
+    }
+
+    #[test]
+    fn caps_at_eight() {
+        let mut t = Team::new();
+        for _ in 0..10 {
+            t.add(0);
+        }
+        assert_eq!(t.len(), 8);
+    }
+
+    #[test]
+    fn group_names_duplicates() {
+        let fm = id("Frost Mage");
+        let rd = id("Resto Druid");
+        let aw = id("Arms Warrior");
+        let t = Team::from_ids(&[rd, fm, fm]);
+        assert_eq!(group(&t, &[0, 1, 2]), "Resto Druid and both Frost Mages");
+        assert_eq!(group(&t, &[1]), "1 Frost Mage");
+        assert_eq!(one(&t, 0), "Resto Druid");
+        let t3 = Team::from_ids(&[fm, fm, fm]);
+        assert_eq!(group(&t3, &[0, 1, 2]), "all 3 Frost Mages");
+        assert_eq!(group(&t3, &[0, 2]), "2 Frost Mages");
+        let t_oxford = Team::from_ids(&[rd, fm, aw]);
+        assert_eq!(group(&t_oxford, &[0, 1, 2]), "Resto Druid, Frost Mage, and Arms Warrior");
+    }
+
+    #[test]
+    fn lean_needs_four_of_one_kind() {
+        let arms = id("Arms Warrior");
+        let mage = id("Frost Mage");
+        let heal = id("Resto Druid");
+        let tank = id("Prot Warrior");
+        assert_eq!(Team::from_ids(&[arms, arms, arms, arms, arms, mage, heal, heal]).summary().lean(), Lean::Melee);
+        assert_eq!(Team::from_ids(&[mage, mage, mage, mage, mage, tank, heal, heal]).summary().lean(), Lean::Ranged);
+        assert_eq!(Team::from_ids(&[arms, arms, arms, mage, mage, tank, heal, heal]).summary().lean(), Lean::Mixed);
+        // 7 known with 4 melee + 1 ranged: the last player could be ranged, so no lean yet.
+        assert_eq!(Team::from_ids(&[arms, arms, arms, arms, mage, heal, heal]).summary().lean(), Lean::Mixed);
+        // 7 known with 4 melee + 0 ranged: even a ranged 8th keeps it melee-heavy.
+        assert_eq!(Team::from_ids(&[arms, arms, arms, arms, tank, heal, heal]).summary().lean(), Lean::Melee);
+    }
+
+    #[test]
+    fn sure_picks_wait_for_unknown_players() {
+        let rogue = id("Sub Rogue");
+        let blood = id("Blood DK");
+        let fc = |s: &Spec| n_(s.fc) * 6 + n_(s.mobility);
+        // A lone Rogue is a poor carrier; most specs that could join would beat it.
+        let solo = Team::from_ids(&[rogue]);
+        assert_eq!(Picker::new(&solo).take_sure(|_| true, fc), None);
+        // A listed tank is always the tank: no second tank can join to beat it.
+        let t = Team::from_ids(&[rogue, blood]);
+        assert_eq!(Picker::new(&t).take_sure(|s| s.role == Role::Tank, fc), Some(1));
+        // On a full team, sure picks are plain picks.
+        let full = Team::from_ids(&[rogue; MAX_TEAM]);
+        assert_eq!(Picker::new(&full).take_sure(|_| true, fc), Some(0));
+        // A rejected pick leaves the slot free.
+        let mut p = Picker::new(&solo);
+        assert_eq!(p.take_sure(|_| true, fc), None);
+        assert_eq!(p.rest(), vec![0]);
+    }
+
+    fn n_(v: u8) -> i32 {
+        v as i32
+    }
+
+    #[test]
+    fn picker_never_reuses() {
+        let t = Team::from_ids(&[0, 0, 0]);
+        let mut p = Picker::new(&t);
+        assert_eq!(p.take(|_| true, |_| 0), Some(0));
+        assert_eq!(p.take(|_| true, |_| 0), Some(1));
+        assert_eq!(p.take(|_| true, |_| 0), Some(2));
+        assert_eq!(p.take(|_| true, |_| 0), None);
+    }
+}
