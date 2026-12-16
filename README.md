@@ -1,12 +1,20 @@
 # Nem: Blitz Caller
 
-Battleground Blitz (8v8) comp-aware shotcaller for World of Warcraft (Midnight 12.1.7), paired with the optional **NemBlitzBridge** in-game addon.
+Turn your Battleground Blitz roster into map-specific assignments you can copy into team chat.
+
+[Build and start the desktop app](#building-from-source) · [Optional bridge addon](addon/NemBlitzBridge)
+
+![Blitz Caller showing an eight-spec Eye of the Storm roster and copyable pre-gate assignments](Docs/Images/Blitz-Workflow.png)
+
+*Real app capture using the built-in `setup-eots` demo. Choose the map and eight specs, then copy the highlighted `/bg` assignment. The roster is demo data and contains no player names.*
+
+## Availability and requirements
+
+**Source build available.** There is no downloadable desktop release on this repository as of 2026-12-16. Build with Rust and Cargo on Windows. The optional NemBlitzBridge addon is included in the source tree and targets WoW Retail Midnight 12.1.7.
 
 ## Quick Start (Desktop App)
 
-1. Download and extract the release zip anywhere, then run `NemBlitzCaller.exe` (or build from source with `cargo build --release`).
-   - No installer or Visual C++ Redistributable required.
-   - If Windows SmartScreen warns about an unsigned app, click **More info** -> **Run anyway**.
+1. Follow the build steps below, then run `target/release/NemBlitzCaller.exe`.
 2. Pick the map and faction side on the left, then click your 8 teammate specs.
    - Right-click your own roster chip to pin it as **My spec** (auto-fills on New match).
 3. Press `Space` / `Enter` (or click any card) to copy the next `/bg` line, then paste in WoW chat.
