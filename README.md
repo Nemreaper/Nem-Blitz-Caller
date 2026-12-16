@@ -2,7 +2,7 @@
 
 Desktop companion app and optional bridge addon for World of Warcraft Battleground Blitz roster calls and copyable `/bg` assignments.
 
-[Build from source](#download-and-install) · [Optional bridge addon](addon/NemBlitzBridge) · [Nem's Nexus Discord](https://discord.gg/jCp23AmQ6P)
+[Download latest release](https://github.com/Nemreaper/Nem-Blitz-Caller/releases/latest) · [Optional bridge addon](addon/NemBlitzBridge) · [Nem's Nexus Discord](https://discord.gg/jCp23AmQ6P)
 
 ![Nem Blitz Caller cover showing a roster and the copyable battleground call](images/cover.png)
 
@@ -19,7 +19,21 @@ Desktop companion app and optional bridge addon for World of Warcraft Battlegrou
 
 ## Download and install
 
-**Windows source build only** (no packaged public release as of 2026-12-16). Requires Rust and Cargo on Windows.
+Download the latest packaged release from [GitHub Releases](https://github.com/Nemreaper/Nem-Blitz-Caller/releases/latest):
+
+1. Download **`NemBlitzCaller-win64.zip`**, extract it anywhere, and run `NemBlitzCaller.exe`.
+   - Portable Windows x64 binary — no installer or Visual C++ Redistributable required.
+   - If Windows SmartScreen warns about an unsigned app, click **More info** -> **Run anyway**.
+   - Preferences are stored in `%LOCALAPPDATA%\NemBlitzCaller\prefs.txt`.
+2. *(Optional)* Install the **`NemBlitzBridge`** WoW addon (included inside `NemBlitzCaller-win64.zip`, or available standalone as **`NemBlitzBridge-120107.zip`** on the release page).
+
+### Optional auto-fill addon (`NemBlitzBridge`)
+
+Targets WoW Retail **12.1.7**. Copy the `NemBlitzBridge` folder into `World of Warcraft\_retail_\Interface\AddOns\NemBlitzBridge`.
+
+### Build from source
+
+Requires Rust and Cargo on Windows.
 
 ```powershell
 cargo test
@@ -28,11 +42,7 @@ cargo build --release
 .\package_release.ps1
 ```
 
-The desktop executable is built at `target/release/NemBlitzCaller.exe`. Preferences are stored in `%LOCALAPPDATA%\NemBlitzCaller\prefs.txt`.
-
-### Optional auto-fill addon (`NemBlitzBridge`)
-
-Targets WoW Retail **12.1.7**. Copy `addon/NemBlitzBridge` into `World of Warcraft\_retail_\Interface\AddOns\NemBlitzBridge`.
+The desktop executable is built at `target/release/NemBlitzCaller.exe`.
 
 ## Usage
 
@@ -63,4 +73,3 @@ Targets WoW Retail **12.1.7**. Copy `addon/NemBlitzBridge` into `World of Warcra
 
 **Editor Themes & Orca Plugins:**
 - [Nem Obsidian for Orca](https://github.com/Nemreaper/Nem-Obsidian-Orca) · [Nem Obsidian for VS Code](https://github.com/Nemreaper/Nem-Obsidian-VSCode) · [Nem Voice for Orca](https://github.com/Nemreaper/Nem-Orca-Voice-Plugin)
-
