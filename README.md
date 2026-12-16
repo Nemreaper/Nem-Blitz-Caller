@@ -4,9 +4,18 @@ Desktop companion app and optional bridge addon for World of Warcraft Battlegrou
 
 [Build from source](#download-and-install) · [Optional bridge addon](addon/NemBlitzBridge) · [Nem's Nexus Discord](https://discord.gg/jCp23AmQ6P)
 
+![Nem Blitz Caller cover showing a roster and the copyable battleground call](images/cover.png)
+
+*Branded overview of the Blitz Caller workflow. The real app capture is under Screenshots.*
+
+<details>
+<summary>Screenshots</summary>
+
 ![Blitz Caller showing an eight-spec Eye of the Storm roster and copyable pre-gate assignments](Docs/Images/Blitz-Workflow.png)
 
 *Real app capture using the built-in `setup-eots` demo. Choose the map and eight specs, then copy the highlighted `/bg` assignment. The roster is demo data and contains no player names.*
+
+</details>
 
 ## Download and install
 
