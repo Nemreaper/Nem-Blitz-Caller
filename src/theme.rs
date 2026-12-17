@@ -63,18 +63,23 @@ pub fn font_bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("bold".into()))
 }
 
+fn load_first_font(paths: &[&str]) -> Option<Vec<u8>> {
+    paths.iter().find_map(|p| std::fs::read(p).ok())
+}
+
 fn load_system_fonts(ctx: &egui::Context) {
     let mut defs = FontDefinitions::default();
-    if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
-        defs.font_data.insert("segoe_regular".into(), Arc::new(FontData::from_owned(bytes)));
+    let (regular_candidates, bold_candidates) = crate::platform::system_font_candidates();
+    if let Some(bytes) = load_first_font(regular_candidates) {
+        defs.font_data.insert("sys_regular".into(), Arc::new(FontData::from_owned(bytes)));
         if let Some(fam) = defs.families.get_mut(&FontFamily::Proportional) {
-            fam.insert(0, "segoe_regular".into());
+            fam.insert(0, "sys_regular".into());
         }
     }
     let mut bold_chain = Vec::new();
-    if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\seguisb.ttf") {
-        defs.font_data.insert("segoe_semibold".into(), Arc::new(FontData::from_owned(bytes)));
-        bold_chain.push("segoe_semibold".into());
+    if let Some(bytes) = load_first_font(bold_candidates) {
+        defs.font_data.insert("sys_semibold".into(), Arc::new(FontData::from_owned(bytes)));
+        bold_chain.push("sys_semibold".into());
     }
     if let Some(prop) = defs.families.get(&FontFamily::Proportional) {
         bold_chain.extend(prop.iter().cloned());

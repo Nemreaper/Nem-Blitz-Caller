@@ -13,6 +13,7 @@ use eframe::egui::{
 use crate::bridge;
 use crate::chat::{CHAT_LIMIT, Prefix, sanitize, split};
 use crate::comp::{MAX_TEAM, Team};
+use crate::platform::{self, CMD_KEY_LABEL};
 use crate::specs::{Class, Role, SPEC_COUNT, spec, specs_of};
 use crate::strategy::{Map, Side, generate};
 use crate::theme::{
@@ -27,7 +28,8 @@ const SETUP_MIN_SIZE: Vec2 = vec2(960.0, 620.0);
 const MATCH_MIN_SIZE: Vec2 = vec2(420.0, 480.0);
 const MATCH_DEFAULT_SIZE: Vec2 = vec2(520.0, 680.0);
 
-/// Lightweight persisted user settings (stored in %LOCALAPPDATA%\NemBlitzCaller\prefs.txt).
+/// Lightweight persisted user settings (`%LOCALAPPDATA%\NemBlitzCaller\prefs.txt` on Windows,
+/// `~/Library/Application Support/NemBlitzCaller/prefs.txt` on macOS).
 #[derive(Clone, Debug)]
 struct Prefs {
     on_top: bool,
@@ -55,8 +57,7 @@ impl Default for Prefs {
 
 impl Prefs {
     fn path() -> Option<PathBuf> {
-        let base = std::env::var_os("LOCALAPPDATA")?;
-        Some(PathBuf::from(base).join("NemBlitzCaller").join("prefs.txt"))
+        platform::prefs_path()
     }
 
     fn load() -> Self {
@@ -685,7 +686,7 @@ impl BlitzApp {
                     format!("Chat: {}", self.prefix.label())
                 };
                 let chat_resp = pill(ui, &chat_label, self.prefix != Prefix::Bg, ACCENT, if compact { 36.0 } else { 86.0 })
-                    .on_hover_text("Click to cycle chat prefix (/bg, /i, /p, /ra, none); resets copied markers (Ctrl+Z undoes). Right-click for /bg.");
+                    .on_hover_text(format!("Click to cycle chat prefix (/bg, /i, /p, /ra, none); resets copied markers ({CMD_KEY_LABEL}+Z undoes). Right-click for /bg."));
                 if chat_resp.clicked() {
                     clear_focus(ui, chat_resp.id);
                     self.push_undo_labeled("chat prefix change", true, false);
@@ -711,7 +712,7 @@ impl BlitzApp {
                     "Match view"
                 };
                 let mv_resp = action_pill(ui, mv_label, true, if compact { 40.0 } else { 92.0 })
-                    .on_hover_text("Toggle compact match overlay (M · Ctrl +/- adjusts text size)");
+                    .on_hover_text(format!("Toggle compact match overlay (M · {CMD_KEY_LABEL} +/- adjusts text size)"));
                 if mv_resp.clicked() {
                     clear_focus(ui, mv_resp.id);
                     let ctx = ui.ctx().clone();
@@ -727,7 +728,7 @@ impl BlitzApp {
                 let can_reset = !self.team.is_empty() || self.copied.iter().any(|&c| c);
                 let new_label = if compact { "New" } else { "New match" };
                 let new_resp = action_pill(ui, new_label, can_reset, if compact { 38.0 } else { 86.0 })
-                    .on_hover_text("Clear team and copied state for the next queue (Ctrl+N · Ctrl+Z restores)");
+                    .on_hover_text(format!("Clear team and copied state for the next queue ({CMD_KEY_LABEL}+N · {CMD_KEY_LABEL}+Z restores)"));
                 if new_resp.clicked() {
                     clear_focus(ui, new_resp.id);
                     let ctx = ui.ctx().clone();
@@ -745,7 +746,7 @@ impl BlitzApp {
                     }
 
                     let paste_resp = action_pill(ui, "Paste comp", true, 84.0)
-                        .on_hover_text("Import an NBC1 comp string from clipboard (Ctrl+V)");
+                        .on_hover_text(format!("Import an NBC1 comp string from clipboard ({CMD_KEY_LABEL}+V)"));
                     if paste_resp.clicked() {
                         clear_focus(ui, paste_resp.id);
                         self.try_import_clipboard(false);
@@ -820,8 +821,8 @@ impl BlitzApp {
                     self.dirty = true;
                 }
                 let undo_tip = match self.undo_stack.last() {
-                    Some(snap) => format!("Undo {} (Ctrl+Z)", snap.action),
-                    None => "Nothing to undo (Ctrl+Z)".to_string(),
+                    Some(snap) => format!("Undo {} ({CMD_KEY_LABEL}+Z)", snap.action),
+                    None => format!("Nothing to undo ({CMD_KEY_LABEL}+Z)"),
                 };
                 let undo_resp = small_button(ui, "Undo", !self.undo_stack.is_empty())
                     .on_hover_text(undo_tip);
@@ -1158,7 +1159,7 @@ impl BlitzApp {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let any = self.copied.iter().any(|&c| c);
                         let reset_resp = small_button(ui, if tight_header { "Reset" } else { "Reset copied" }, any)
-                            .on_hover_text("Reset copied markers (Ctrl+Z undoes)");
+                            .on_hover_text(format!("Reset copied markers ({CMD_KEY_LABEL}+Z undoes)"));
                         if reset_resp.clicked() {
                             clear_focus(ui, reset_resp.id);
                             self.reset_copied();
@@ -1186,7 +1187,7 @@ impl BlitzApp {
                         let any = self.copied.iter().any(|&c| c);
                         let reset_label = if tight_header { "Reset" } else { "Reset copied" };
                         let reset_resp = small_button(ui, reset_label, any)
-                            .on_hover_text("Reset copied markers (Ctrl+Z undoes)");
+                            .on_hover_text(format!("Reset copied markers ({CMD_KEY_LABEL}+Z undoes)"));
                         if reset_resp.clicked() {
                             clear_focus(ui, reset_resp.id);
                             self.reset_copied();

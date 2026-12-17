@@ -3,6 +3,7 @@
 mod bridge;
 mod chat;
 mod comp;
+mod platform;
 mod specs;
 mod strategy;
 mod theme;
@@ -41,4 +42,19 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native("Nem: Blitz Caller", options, Box::new(move |cc| Ok(Box::new(ui::BlitzApp::new(cc, demo.as_deref())))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::icon;
+
+    #[test]
+    fn embedded_window_icon_is_valid_64x64_rgba() {
+        let data = icon();
+        assert_eq!(data.width, 64);
+        assert_eq!(data.height, 64);
+        assert_eq!(data.rgba.len(), 64 * 64 * 4);
+        let non_zero_alpha = data.rgba.chunks_exact(4).filter(|px| px[3] > 0).count();
+        assert!(non_zero_alpha > 0, "embedded icon must contain non-zero alpha pixels");
+    }
 }

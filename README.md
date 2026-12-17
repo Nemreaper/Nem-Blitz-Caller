@@ -1,67 +1,73 @@
 # Nem: Blitz Caller
 
-Desktop companion app and optional bridge addon for World of Warcraft Battleground Blitz roster calls and copyable `/bg` assignments.
+Battleground Blitz (8v8) comp-aware shotcaller for World of Warcraft (Midnight 12.1.7), paired with the optional **NemBlitzBridge** in-game addon.
 
-[Download latest release](https://github.com/Nemreaper/Nem-Blitz-Caller/releases/latest) · [Optional bridge addon](addon/NemBlitzBridge) · [Nem's Nexus Discord](https://discord.gg/jCp23AmQ6P)
+![Windows x64](https://img.shields.io/badge/Windows-x64-2B7FFF?style=flat-square&labelColor=14181F&logo=windows&logoColor=white)
+![macOS Universal](https://img.shields.io/badge/macOS-Universal_(Apple_Silicon_%26_Intel)-3A4252?style=flat-square&labelColor=14181F&logo=apple&logoColor=white)
+[![Latest Release](https://img.shields.io/github/v/release/Nemreaper/Nem-Blitz-Caller?style=flat-square&label=Release&labelColor=14181F&color=FF6A00)](https://github.com/Nemreaper/Nem-Blitz-Caller/releases/latest)
 
-![Nem Blitz Caller cover showing a roster and the copyable battleground call](images/cover.png)
-
-*Branded overview of the Blitz Caller workflow. The real app capture is under Screenshots.*
-
-<details>
-<summary>Screenshots</summary>
-
-![Blitz Caller showing an eight-spec Eye of the Storm roster and copyable pre-gate assignments](Docs/Images/Blitz-Workflow.png)
-
-*Real app capture using the built-in `setup-eots` demo. Choose the map and eight specs, then copy the highlighted `/bg` assignment. The roster is demo data and contains no player names.*
-
-</details>
+[Download (Windows & macOS)](https://github.com/Nemreaper/Nem-Blitz-Caller/releases/latest) · [Install guide](#download-and-install) · [Nem's Nexus Discord](https://discord.gg/jCp23AmQ6P)
 
 ## Download and install
 
-Download the latest packaged release from [GitHub Releases](https://github.com/Nemreaper/Nem-Blitz-Caller/releases/latest):
+Grab the latest release for your OS from [GitHub Releases](https://github.com/Nemreaper/Nem-Blitz-Caller/releases/latest):
 
-1. Download **`NemBlitzCaller-win64.zip`**, extract it anywhere, and run `NemBlitzCaller.exe`.
-   - Portable Windows x64 binary — no installer or Visual C++ Redistributable required.
-   - If Windows SmartScreen warns about an unsigned app, click **More info** -> **Run anyway**.
-   - Preferences are stored in `%LOCALAPPDATA%\NemBlitzCaller\prefs.txt`.
-2. *(Optional)* Install the **`NemBlitzBridge`** WoW addon (included inside `NemBlitzCaller-win64.zip`, or available standalone as **`NemBlitzBridge-120107.zip`** on the release page).
+| Platform | Download File | Install & Run |
+|---|---|---|
+| **Windows** (`x64`) | `NemBlitzCaller-win64.zip` | Extract anywhere and run `NemBlitzCaller.exe` (portable, no installer or Visual C++ Redistributable required) |
+| **macOS** (`Universal` — Apple Silicon & Intel) | `NemBlitzCaller-vX.Y.Z-macOS-Universal.zip` | Unzip and drag `Nem Blitz Caller.app` into **Applications** |
 
-### Optional auto-fill addon (`NemBlitzBridge`)
+For in-game comp auto-fill, also grab `NemBlitzBridge-120107.zip` from the same release (see [Optional Auto-Fill Addon](#optional-auto-fill-addon-nemblitzbridge) below).
 
-Targets WoW Retail **12.1.7**. Copy the `NemBlitzBridge` folder into `World of Warcraft\_retail_\Interface\AddOns\NemBlitzBridge`.
+> [!NOTE]
+> **First launch on macOS (10 seconds):** These community builds aren't Apple-notarized, so macOS Gatekeeper may warn the first time you open the app.
+> 1. **Right-click** `Nem Blitz Caller.app` → **Open** (or open **System Settings → Privacy & Security → Open Anyway** on macOS Sequoia).
+> 2. If macOS still says the app cannot be verified, run once in Terminal: `xattr -cr "/Applications/Nem Blitz Caller.app"`
+>
+> **Windows SmartScreen:** If Windows warns on first run, click **More info** → **Run anyway**.
 
 ### Build from source
 
-Requires Rust and Cargo on Windows.
+Requires the Rust toolchain (`cargo` / `rustc`):
 
-```powershell
+```sh
 cargo test
 cargo build --release
-# Optional: package both the portable desktop zip and standalone addon zip
-.\package_release.ps1
 ```
 
-The desktop executable is built at `target/release/NemBlitzCaller.exe`.
+The binary is built under `target/release/`. On Windows, `.\package_release.ps1` builds and packages both the portable desktop zip and standalone addon zip.
 
-## Usage
+## Quick Start
 
-1. Run `NemBlitzCaller.exe`, pick the map and faction on the left, and click your 8 teammate specs (right-click your own chip to pin **My spec** across new matches).
-2. Press `Space` or `Enter` (or click a card) to copy the next `/bg` assignment line, then paste in WoW chat.
-3. Press `M` for compact **Match view** and toggle **On top** to keep it over WoW.
-4. With `NemBlitzBridge` installed, a copy box opens automatically in the Blitz starting room (or run `/nbc`; `/nbc test` previews outside a BG). Press `Ctrl+C` in WoW with **Watch: ON** in the app to auto-fill map, faction, all 8 specs, and enemy stealth/knock warnings.
+1. Pick the map and faction side on the left, then click your 8 teammate specs.
+   - Right-click your own roster chip to pin it as **My spec** (auto-fills on New match).
+2. Press `Space` / `Enter` (or click any card) to copy the next `/bg` line, then paste in WoW chat.
+3. Click **Match view** (or press `M`) for a compact overlay; toggle **On top** to keep it over WoW.
 
-### Hotkeys
+## Hotkeys
+
+On macOS, use `Cmd` in place of `Ctrl`.
 
 | Key | Action |
 |---|---|
-| `Space` / `Enter` | Copy next Pre-gate or Assignment line |
-| `1` - `9` | Copy Quick Call #1 - #9 (repeatable) |
+| `Space` / `Enter` | Copy next Pre-gate / Assignment line |
+| `1` – `9` | Copy Quick Call #1 – #9 (repeatable) |
 | `M` | Toggle compact Match view |
-| `Ctrl+N` | New match (keeps pinned My spec) |
-| `Ctrl+V` | Paste `NBC1` comp string from NemBlitzBridge |
-| `Ctrl+Z` | Undo last roster, map, side, prefix, or match action |
-| `Ctrl++` / `-` / `0` | Adjust text zoom (saved automatically) |
+| `Ctrl + N` | New match (keeps pinned My spec) |
+| `Ctrl + V` | Paste `NBC1` comp string from NemBlitzBridge |
+| `Ctrl + Z` | Undo last roster / map / side / prefix / match action |
+| `Ctrl + +` / `-` / `0` | Adjust text zoom (saved automatically) |
+
+## Optional Auto-Fill Addon (`NemBlitzBridge`)
+
+To auto-fill map, faction, all 8 teammate specs/names, and enemy stealth/knock warnings:
+
+1. Extract `NemBlitzBridge-120107.zip` (or copy `addon/NemBlitzBridge`) into your WoW AddOns folder:
+   `World of Warcraft/_retail_/Interface/AddOns/NemBlitzBridge`
+2. In a Blitz starting room (before gates open), NemBlitzBridge pops a copy box automatically (or type `/nbc` anytime; `/nbc test` previews it outside a BG).
+3. Copy the string in WoW (`Ctrl + C` / `Cmd + C`). With **Watch: ON** in Nem: Blitz Caller, the app auto-imports map, faction, and all 8 specs immediately (or click **Paste comp** / `Ctrl + V` / `Cmd + V`).
+
+Settings are saved to `%LOCALAPPDATA%\NemBlitzCaller\prefs.txt` on Windows and `~/Library/Application Support/NemBlitzCaller/prefs.txt` on macOS.
 
 ## More Nem projects
 
