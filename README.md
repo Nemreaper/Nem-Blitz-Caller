@@ -17,7 +17,7 @@ Grab the latest release for your OS from [GitHub Releases](https://github.com/Ne
 | **Windows** (`x64`) | `NemBlitzCaller-win64.zip` | Extract anywhere and run `NemBlitzCaller.exe` (portable, no installer or Visual C++ Redistributable required) |
 | **macOS** (`Universal` — Apple Silicon & Intel) | `NemBlitzCaller-vX.Y.Z-macOS-Universal.zip` | Unzip and drag `Nem Blitz Caller.app` into **Applications** |
 
-For in-game comp auto-fill, also grab `NemBlitzBridge-120107.zip` from the same release (see [Optional Auto-Fill Addon](#optional-auto-fill-addon-nemblitzbridge) below).
+The optional **NemBlitzBridge** addon is bundled inside the desktop app and installs in one click from Setup view (`Install addon`, with `Browse WoW folder…` as fallback). `NemBlitzBridge-120107.zip` also stays on GitHub Releases as an optional manual fallback.
 
 > [!NOTE]
 > **First launch on macOS (10 seconds):** These community builds aren't Apple-notarized, so macOS Gatekeeper may warn the first time you open the app.
@@ -62,8 +62,8 @@ On macOS, use `Cmd` in place of `Ctrl`.
 
 To auto-fill map, faction, all 8 teammate specs/names, and enemy stealth/knock warnings:
 
-1. Extract `NemBlitzBridge-120107.zip` (or copy `addon/NemBlitzBridge`) into your WoW AddOns folder:
-   `World of Warcraft/_retail_/Interface/AddOns/NemBlitzBridge`
+1. In Nem: Blitz Caller's Setup view, click **Install addon** (or **Browse WoW folder…** if auto-detect misses your install), then type `/reload` if WoW is already open.
+   - Manual fallback: extract `NemBlitzBridge-120107.zip` (or copy `addon/NemBlitzBridge`) into `World of Warcraft/_retail_/Interface/AddOns/NemBlitzBridge`.
 2. In a Blitz starting room (before gates open), NemBlitzBridge pops a copy box automatically (or type `/nbc` anytime; `/nbc test` previews it outside a BG).
 3. Copy the string in WoW (`Ctrl + C` / `Cmd + C`). With **Watch: ON** in Nem: Blitz Caller, the app auto-imports map, faction, and all 8 specs immediately (or click **Paste comp** / `Ctrl + V` / `Cmd + V`).
 

@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod bridge;
+mod bridge_installer;
 mod chat;
 mod comp;
 mod platform;

@@ -1,16 +1,17 @@
 //! The interface: top bar, map list, team builder, strategy cards, and pinned quick-call dock.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use eframe::egui::{
-    self, Align, Align2, Color32, ColorImage, CornerRadius, CursorIcon, Event, Frame, Key, Layout, Margin, Rect,
-    Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2, ViewportCommand, WindowLevel,
+    self, Align, Align2, Color32, ColorImage, CornerRadius, CursorIcon, Event, FontFamily, FontId, Frame, Key, Layout,
+    Margin, Rect, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2, ViewportCommand, WindowLevel,
     scroll_area::ScrollBarVisibility, text::LayoutJob, vec2,
 };
 
 use crate::bridge;
+use crate::bridge_installer::{self, BridgeStatus};
 use crate::chat::{CHAT_LIMIT, Prefix, sanitize, split};
 use crate::comp::{MAX_TEAM, Team};
 use crate::platform::{self, CMD_KEY_LABEL};
@@ -30,7 +31,7 @@ const MATCH_DEFAULT_SIZE: Vec2 = vec2(520.0, 680.0);
 
 /// Lightweight persisted user settings (`%LOCALAPPDATA%\NemBlitzCaller\prefs.txt` on Windows,
 /// `~/Library/Application Support/NemBlitzCaller/prefs.txt` on macOS).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct Prefs {
     on_top: bool,
     auto_watch: bool,
@@ -39,6 +40,8 @@ struct Prefs {
     zoom: f32,
     my_spec: Option<u8>,
     custom_quick: Vec<String>,
+    addons_dir: Option<PathBuf>,
+    bridge_banner_dismissed: bool,
 }
 
 impl Default for Prefs {
@@ -51,6 +54,8 @@ impl Default for Prefs {
             zoom: 1.0,
             my_spec: None,
             custom_quick: Vec::new(),
+            addons_dir: None,
+            bridge_banner_dismissed: false,
         }
     }
 }
@@ -60,10 +65,8 @@ impl Prefs {
         platform::prefs_path()
     }
 
-    fn load() -> Self {
+    fn parse(raw: &str) -> Self {
         let mut prefs = Self::default();
-        let Some(p) = Self::path() else { return prefs };
-        let Ok(raw) = std::fs::read_to_string(p) else { return prefs };
         let (mut mw, mut mh) = (prefs.match_size.x, prefs.match_size.y);
         for line in raw.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
@@ -105,6 +108,15 @@ impl Prefs {
                         prefs.custom_quick.push(clean);
                     }
                 }
+                "addons_dir" => {
+                    let trimmed = v.trim();
+                    if !trimmed.is_empty() {
+                        prefs.addons_dir = Some(PathBuf::from(trimmed));
+                    }
+                }
+                "bridge_banner_dismissed" => {
+                    prefs.bridge_banner_dismissed = v.trim() == "1";
+                }
                 _ => {}
             }
         }
@@ -112,11 +124,7 @@ impl Prefs {
         prefs
     }
 
-    fn save(&self) {
-        let Some(p) = Self::path() else { return };
-        if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
+    fn serialize(&self) -> String {
         let p_code = match self.prefix {
             Prefix::Bg => "bg",
             Prefix::Instance => "i",
@@ -142,8 +150,38 @@ impl Prefs {
                 body.push_str(&format!("quick_{}={clean}\n", idx + 1));
             }
         }
-        let _ = std::fs::write(p, body);
+        if let Some(dir) = &self.addons_dir {
+            let s = dir.to_string_lossy();
+            if !s.is_empty() && !s.contains('\n') && !s.contains('\r') {
+                body.push_str(&format!("addons_dir={s}\n"));
+            }
+        }
+        body.push_str(&format!(
+            "bridge_banner_dismissed={}\n",
+            if self.bridge_banner_dismissed { 1 } else { 0 }
+        ));
+        body
     }
+
+    fn load() -> Self {
+        let Some(p) = Self::path() else { return Self::default() };
+        let Ok(raw) = std::fs::read_to_string(p) else { return Self::default() };
+        Self::parse(&raw)
+    }
+
+    fn save(&self) {
+        let Some(p) = Self::path() else { return };
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(p, self.serialize());
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum BridgeNotice {
+    Installed,
+    Error(String),
 }
 
 #[derive(Clone)]
@@ -296,6 +334,12 @@ pub struct BlitzApp {
     /// Snapshot of widget focus at the start of the frame so Space/Enter cannot double-fire after clear_focus.
     had_focus_at_frame_start: bool,
     brand_tex: TextureHandle,
+    custom_addons_dir: Option<PathBuf>,
+    detected_addons_dir: Option<PathBuf>,
+    bridge_status: BridgeStatus,
+    bridge_banner_dismissed: bool,
+    bridge_drawer_open: bool,
+    bridge_notice: Option<BridgeNotice>,
 }
 
 impl BlitzApp {
@@ -340,6 +384,22 @@ impl BlitzApp {
 
         let plan = Plan::build(map, side, &team, prefs.prefix, &prefs.custom_quick);
         let n = plan.lines.len();
+        let (custom_addons_dir, detected_addons_dir, bridge_status, bridge_banner_dismissed, bridge_drawer_open) =
+            if persist_prefs {
+                let detected = platform::detect_wow_retail_addons_dir();
+                let custom = prefs.addons_dir;
+                let status = custom
+                    .as_deref()
+                    .or(detected.as_deref())
+                    .map(bridge_installer::detect_status)
+                    .unwrap_or(BridgeStatus::NotInstalled);
+                let dismissed = prefs.bridge_banner_dismissed;
+                let open = !dismissed
+                    && matches!(status, BridgeStatus::NotInstalled | BridgeStatus::UpdateAvailable { .. });
+                (custom, detected, status, dismissed, open)
+            } else {
+                (None, None, BridgeStatus::NotInstalled, true, false)
+            };
         Self {
             map,
             built_map: map,
@@ -379,6 +439,12 @@ impl BlitzApp {
             held_open: HashSet::new(),
             had_focus_at_frame_start: false,
             brand_tex,
+            custom_addons_dir,
+            detected_addons_dir,
+            bridge_status,
+            bridge_banner_dismissed,
+            bridge_drawer_open,
+            bridge_notice: None,
         }
     }
 
@@ -394,8 +460,58 @@ impl BlitzApp {
             zoom: self.zoom,
             my_spec: self.my_spec,
             custom_quick: self.custom_quick.clone(),
+            addons_dir: self.custom_addons_dir.clone(),
+            bridge_banner_dismissed: self.bridge_banner_dismissed,
         }
         .save();
+    }
+
+    fn active_addons_dir(&self) -> Option<&Path> {
+        self.custom_addons_dir
+            .as_deref()
+            .or(self.detected_addons_dir.as_deref())
+    }
+
+    fn refresh_bridge_status(&mut self) {
+        self.bridge_status = self
+            .active_addons_dir()
+            .map(bridge_installer::detect_status)
+            .unwrap_or(BridgeStatus::NotInstalled);
+    }
+
+    fn browse_wow_addons_folder(&mut self) {
+        if let Some(chosen) = bridge_installer::pick_wow_addons_folder(self.active_addons_dir()) {
+            self.custom_addons_dir = Some(chosen);
+            self.bridge_notice = None;
+            self.refresh_bridge_status();
+            self.save_prefs();
+        }
+    }
+
+    fn install_bridge_addon(&mut self) {
+        let target_dir = match self.active_addons_dir().map(Path::to_path_buf) {
+            Some(dir) => dir,
+            None => match bridge_installer::pick_wow_addons_folder(None) {
+                Some(chosen) => {
+                    self.custom_addons_dir = Some(chosen.clone());
+                    self.save_prefs();
+                    chosen
+                }
+                None => return,
+            },
+        };
+
+        match bridge_installer::install_to(&target_dir) {
+            Ok(_) => {
+                self.refresh_bridge_status();
+                self.bridge_notice = Some(BridgeNotice::Installed);
+                self.bridge_banner_dismissed = true;
+                self.save_prefs();
+            }
+            Err(err) => {
+                self.bridge_notice = Some(BridgeNotice::Error(err));
+            }
+        }
     }
 
     fn apply_bridge_import(&mut self, imp: bridge::BridgeImport, raw: &str) {
@@ -751,9 +867,136 @@ impl BlitzApp {
                         clear_focus(ui, paste_resp.id);
                         self.try_import_clipboard(false);
                     }
+
+                    if !self.match_view {
+                        let bridge_resp = bridge_top_pill(ui, &self.bridge_status, self.bridge_drawer_open);
+                        if bridge_resp.clicked() {
+                            clear_focus(ui, bridge_resp.id);
+                            self.bridge_drawer_open = !self.bridge_drawer_open;
+                            if self.bridge_drawer_open {
+                                self.refresh_bridge_status();
+                            }
+                        }
+                    }
                 }
             });
         });
+    }
+
+    // --------------------------------------------------------- bridge drawer
+
+    fn bridge_drawer(&mut self, ui: &mut Ui) {
+        let installed = matches!(self.bridge_status, BridgeStatus::Installed { .. });
+        let border_col = if installed { BORDER } else { ACCENT_DIM };
+        Frame::new()
+            .fill(CARD)
+            .stroke(Stroke::new(1.0, border_col))
+            .corner_radius(CornerRadius::same(theme::RADIUS))
+            .inner_margin(Margin::symmetric(12, 7))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 4.0;
+
+                // Row 1: headline + status pill + truncated path readout + right-aligned action buttons.
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.label(egui::RichText::new("NemBlitzBridge addon").font(font_bold(13.0)).color(TEXT));
+                    bridge_status_chip(ui, &self.bridge_status);
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+
+                        let dismiss_resp = bridge_dismiss_button(ui)
+                            .on_hover_text("Dismiss (reopen anytime from the Bridge button in the top bar)");
+                        if dismiss_resp.clicked() {
+                            clear_focus(ui, dismiss_resp.id);
+                            self.bridge_drawer_open = false;
+                            if !self.bridge_banner_dismissed {
+                                self.bridge_banner_dismissed = true;
+                                self.save_prefs();
+                            }
+                        }
+
+                        let (cta_label, accent_cta) = match &self.bridge_status {
+                            BridgeStatus::NotInstalled => ("Install addon", true),
+                            BridgeStatus::UpdateAvailable { .. } => ("Update addon", true),
+                            BridgeStatus::Installed { .. } => ("Reinstall", false),
+                        };
+                        let cta_resp = if accent_cta {
+                            bridge_primary_button(ui, cta_label)
+                        } else {
+                            bridge_secondary_button(ui, cta_label)
+                        };
+                        if cta_resp.clicked() {
+                            clear_focus(ui, cta_resp.id);
+                            self.install_bridge_addon();
+                        }
+
+                        let browse_resp = bridge_secondary_button(ui, "Browse WoW folder…")
+                            .on_hover_text("Choose your World of Warcraft or _retail_/Interface/AddOns folder");
+                        if browse_resp.clicked() {
+                            clear_focus(ui, browse_resp.id);
+                            self.browse_wow_addons_folder();
+                        }
+
+                        let path_w = (ui.available_width() - 6.0).max(0.0);
+                        if path_w > 60.0 {
+                            let (display_text, tooltip) = match self.active_addons_dir() {
+                                Some(dir) => {
+                                    let max_chars = ((path_w / 7.2).floor() as usize).max(16);
+                                    let short = bridge_installer::truncate_path_middle(dir, max_chars);
+                                    (short, Some(dir.to_string_lossy().into_owned()))
+                                }
+                                None => ("WoW AddOns folder not found".to_string(), None),
+                            };
+                            let (rect, resp) = ui.allocate_exact_size(vec2(path_w, 20.0), Sense::hover());
+                            let mut job = LayoutJob::single_section(
+                                display_text,
+                                egui::TextFormat::simple(FontId::new(12.0, FontFamily::Monospace), TEXT_WEAK),
+                            );
+                            job.wrap.max_width = path_w;
+                            job.wrap.max_rows = 1;
+                            job.wrap.break_anywhere = true;
+                            let galley = ui.painter().layout_job(job);
+                            ui.painter().galley(
+                                egui::pos2(rect.left(), rect.center().y - galley.size().y * 0.5),
+                                galley,
+                                TEXT_WEAK,
+                            );
+                            if let Some(full) = tooltip {
+                                resp.on_hover_text(full);
+                            }
+                        }
+                    });
+                });
+
+                // Row 2: 1-line sublabel or post-install confirmation / error.
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    match &self.bridge_notice {
+                        Some(BridgeNotice::Installed) => {
+                            ui.label(egui::RichText::new("✓").font(font_bold(11.5)).color(GREEN));
+                            ui.label(
+                                egui::RichText::new("Installed. Type /reload if WoW is already open.")
+                                    .font(font(11.5))
+                                    .color(TEXT_WEAK),
+                            );
+                        }
+                        Some(BridgeNotice::Error(err)) => {
+                            ui.label(egui::RichText::new(err).font(font(11.5)).color(ACCENT));
+                        }
+                        None => {
+                            ui.label(
+                                egui::RichText::new(
+                                    "Auto-fills map, faction, and all 8 teammate specs in Blitz starting rooms.",
+                                )
+                                .font(font(11.5))
+                                .color(TEXT_WEAK),
+                            );
+                        }
+                    }
+                });
+            });
     }
 
     // --------------------------------------------------------------- map list
@@ -1818,6 +2061,17 @@ impl eframe::App for BlitzApp {
         let r = top_resp.response.rect;
         ui.painter().line_segment([egui::pos2(r.left(), r.bottom() - 0.5), egui::pos2(r.right(), r.bottom() - 0.5)], Stroke::new(1.0, BORDER));
 
+        if !self.match_view && self.bridge_drawer_open {
+            let drawer_resp = egui::Panel::top("bridge_drawer")
+                .frame(Frame::new().fill(BG_SIDE).inner_margin(Margin::symmetric(14, 6)))
+                .show(ui, |ui| self.bridge_drawer(ui));
+            let dr = drawer_resp.response.rect;
+            ui.painter().line_segment(
+                [egui::pos2(dr.left(), dr.bottom() - 0.5), egui::pos2(dr.right(), dr.bottom() - 0.5)],
+                Stroke::new(1.0, BORDER),
+            );
+        }
+
         if !self.match_view {
             let maps_resp = egui::Panel::left("maps")
                 .exact_size(232.0)
@@ -2300,6 +2554,133 @@ fn action_pill(ui: &mut Ui, text: &str, enabled: bool, min_w: f32) -> egui::Resp
     if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp }
 }
 
+/// Top-bar Bridge addon status pill (Setup view only, left of Paste comp).
+fn bridge_top_pill(ui: &mut Ui, status: &BridgeStatus, drawer_open: bool) -> egui::Response {
+    let (label, tip) = match status {
+        BridgeStatus::NotInstalled => (
+            "Bridge: Install".to_string(),
+            "NemBlitzBridge addon not installed — click to install".to_string(),
+        ),
+        BridgeStatus::UpdateAvailable { installed, bundled } => (
+            "Bridge: Update".to_string(),
+            format!("NemBlitzBridge v{installed} -> v{bundled} update available"),
+        ),
+        BridgeStatus::Installed { version } => (
+            "Bridge ✓".to_string(),
+            format!("NemBlitzBridge v{version} installed — click to manage"),
+        ),
+    };
+    let installed = matches!(status, BridgeStatus::Installed { .. });
+    let g = ui.painter().layout_no_wrap(label.clone(), font(12.5), TEXT);
+    let w = (g.size().x + 16.0).max(76.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip);
+    let p = ui.painter();
+    let r = CornerRadius::same(theme::RADIUS);
+
+    let fill = if !installed {
+        if resp.hovered() {
+            mix(ACCENT_DIM, ACCENT, 0.25)
+        } else {
+            ACCENT_DIM
+        }
+    } else if resp.hovered() || drawer_open {
+        CARD_HOVER
+    } else {
+        CARD
+    };
+    let stroke = if resp.has_focus() {
+        Stroke::new(1.5, Color32::WHITE)
+    } else if !installed {
+        Stroke::new(1.0, ACCENT)
+    } else if drawer_open {
+        Stroke::new(1.0, mix(BORDER, GREEN, 0.6))
+    } else {
+        Stroke::new(1.0, BORDER)
+    };
+    p.rect_filled(rect, r, fill);
+    p.rect_stroke(rect, r, stroke, StrokeKind::Inside);
+
+    if installed {
+        let mut job = LayoutJob::default();
+        job.append("Bridge ", 0.0, egui::TextFormat::simple(font(12.5), TEXT_WEAK));
+        job.append("✓", 0.0, egui::TextFormat::simple(font_bold(12.5), GREEN));
+        let galley = p.layout_job(job);
+        p.galley(rect.center() - galley.size() * 0.5, galley, TEXT_WEAK);
+    } else {
+        p.text(rect.center(), Align2::CENTER_CENTER, &label, font(12.5), TEXT);
+    }
+    resp
+}
+
+fn bridge_status_chip(ui: &mut Ui, status: &BridgeStatus) {
+    let (label, fill, border, text_col) = match status {
+        BridgeStatus::NotInstalled => ("Not Installed".to_string(), ACCENT_DIM, ACCENT, TEXT),
+        BridgeStatus::UpdateAvailable { .. } => ("Update Available".to_string(), ACCENT_DIM, ACCENT, TEXT),
+        BridgeStatus::Installed { version } => {
+            (format!("Installed v{version}"), mix(CARD, GREEN, 0.14), GREEN, GREEN)
+        }
+    };
+    let g = ui.painter().layout_no_wrap(label.clone(), font_bold(11.0), text_col);
+    let (rect, _) = ui.allocate_exact_size(vec2(g.size().x + 14.0, 22.0), Sense::hover());
+    let p = ui.painter();
+    let r = CornerRadius::same(4);
+    p.rect_filled(rect, r, fill);
+    p.rect_stroke(rect, r, Stroke::new(1.0, border), StrokeKind::Inside);
+    p.text(rect.center(), Align2::CENTER_CENTER, &label, font_bold(11.0), text_col);
+}
+
+fn bridge_primary_button(ui: &mut Ui, text: &str) -> egui::Response {
+    let fg = text_on(ACCENT);
+    let g = ui.painter().layout_no_wrap(text.to_string(), font_bold(12.5), fg);
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 18.0, 26.0), Sense::click());
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    let p = ui.painter();
+    let r = CornerRadius::same(theme::RADIUS);
+    let fill = if resp.hovered() { mix(ACCENT, Color32::WHITE, 0.12) } else { ACCENT };
+    p.rect_filled(rect, r, fill);
+    if resp.has_focus() {
+        p.rect_stroke(rect, r, Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
+    }
+    p.text(rect.center(), Align2::CENTER_CENTER, text, font_bold(12.5), fg);
+    resp
+}
+
+fn bridge_secondary_button(ui: &mut Ui, text: &str) -> egui::Response {
+    let g = ui.painter().layout_no_wrap(text.to_string(), font(12.5), TEXT);
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 16.0, 26.0), Sense::click());
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    let p = ui.painter();
+    let r = CornerRadius::same(theme::RADIUS);
+    let fill = if resp.hovered() { CARD_HOVER } else { mix(CARD, CARD_HOVER, 0.45) };
+    let border = if resp.has_focus() {
+        Stroke::new(1.5, Color32::WHITE)
+    } else if resp.hovered() {
+        Stroke::new(1.0, ACCENT)
+    } else {
+        Stroke::new(1.0, BORDER)
+    };
+    p.rect_filled(rect, r, fill);
+    p.rect_stroke(rect, r, border, StrokeKind::Inside);
+    p.text(rect.center(), Align2::CENTER_CENTER, text, font(12.5), TEXT);
+    resp
+}
+
+fn bridge_dismiss_button(ui: &mut Ui) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(rect, CornerRadius::same(4), CARD_HOVER);
+    }
+    if resp.has_focus() {
+        p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
+    }
+    let col = if resp.hovered() { TEXT } else { TEXT_DIM };
+    p.text(rect.center(), Align2::CENTER_CENTER, "×", font_bold(15.0), col);
+    resp
+}
+
 fn small_button(ui: &mut Ui, text: &str, enabled: bool) -> egui::Response {
     let g = ui.painter().layout_no_wrap(text.to_string(), font(12.5), TEXT);
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 16.0, 25.0), if enabled { Sense::click() } else { Sense::hover() });
@@ -2399,6 +2780,12 @@ mod state_tests {
             held_open: HashSet::new(),
             had_focus_at_frame_start: false,
             brand_tex,
+            custom_addons_dir: None,
+            detected_addons_dir: None,
+            bridge_status: BridgeStatus::NotInstalled,
+            bridge_banner_dismissed: false,
+            bridge_drawer_open: false,
+            bridge_notice: None,
         };
         (ctx, app)
     }
@@ -2565,5 +2952,33 @@ mod state_tests {
         assert_eq!(last.label, "Custom");
         assert_eq!(last.text, "/bg Focus enemy healers first");
         assert!(last.repeatable);
+    }
+
+    #[test]
+    fn prefs_round_trips_addons_dir_and_bridge_banner_dismissed() {
+        let orig = Prefs {
+            on_top: true,
+            auto_watch: false,
+            prefix: Prefix::Instance,
+            match_size: vec2(540.0, 700.0),
+            zoom: 1.1,
+            my_spec: Some(30),
+            custom_quick: vec!["Peel healers".to_string()],
+            addons_dir: Some(PathBuf::from(r"D:\Blizzard\World of Warcraft\_retail_\Interface\AddOns")),
+            bridge_banner_dismissed: true,
+        };
+        let serialized = orig.serialize();
+        assert!(serialized.contains(r"addons_dir=D:\Blizzard\World of Warcraft\_retail_\Interface\AddOns"));
+        assert!(serialized.contains("bridge_banner_dismissed=1"));
+
+        let parsed = Prefs::parse(&serialized);
+        assert_eq!(parsed, orig);
+
+        // Legacy prefs.txt without bridge keys still parses with clean defaults.
+        let legacy = "on_top=1\nauto_watch=1\nprefix=bg\nmatch_w=520\nmatch_h=680\nzoom=1.00\n";
+        let legacy_parsed = Prefs::parse(legacy);
+        assert!(legacy_parsed.on_top);
+        assert_eq!(legacy_parsed.addons_dir, None);
+        assert!(!legacy_parsed.bridge_banner_dismissed);
     }
 }

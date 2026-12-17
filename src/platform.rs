@@ -68,8 +68,16 @@ pub fn wow_install_candidates_windows() -> Vec<PathBuf> {
     vec![
         PathBuf::from(r"C:\Program Files (x86)\World of Warcraft"),
         PathBuf::from(r"C:\Program Files\World of Warcraft"),
+        PathBuf::from(r"C:\Blizzard\World of Warcraft"),
         PathBuf::from(r"D:\World of Warcraft"),
         PathBuf::from(r"D:\Program Files (x86)\World of Warcraft"),
+        PathBuf::from(r"D:\Blizzard\World of Warcraft"),
+        PathBuf::from(r"D:\Games\World of Warcraft"),
+        PathBuf::from(r"E:\World of Warcraft"),
+        PathBuf::from(r"E:\Blizzard\World of Warcraft"),
+        PathBuf::from(r"E:\Games\World of Warcraft"),
+        PathBuf::from(r"F:\World of Warcraft"),
+        PathBuf::from(r"F:\Blizzard\World of Warcraft"),
     ]
 }
 
@@ -104,6 +112,66 @@ pub fn wow_install_candidates() -> Vec<PathBuf> {
 #[allow(dead_code)]
 pub fn wow_retail_addons_dir(wow_root: &Path) -> PathBuf {
     wow_root.join("_retail_").join("Interface").join("AddOns")
+}
+
+/// Returns true if a directory name looks like a WoW client flavor folder (`_retail_`, `_ptr_`, etc.).
+fn is_wow_flavor_name(name: &str) -> bool {
+    name.len() >= 3 && name.starts_with('_') && name.ends_with('_')
+}
+
+/// Normalizes any folder picked by the user into a WoW `Interface/AddOns` directory.
+///
+/// Accepts:
+/// - `<wow>` (WoW install root -> `<wow>/_retail_/Interface/AddOns`)
+/// - `<wow>/_retail_` or any `_<flavor>_` folder (or a folder containing `Interface`)
+/// - `<wow>/_retail_/Interface`
+/// - `<wow>/_retail_/Interface/AddOns`
+/// - `<wow>/_retail_/Interface/AddOns/NemBlitzBridge`
+pub fn normalize_addons_choice(path: &Path) -> PathBuf {
+    let last = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    if last.eq_ignore_ascii_case("NemBlitzBridge")
+        && let Some(parent) = path.parent()
+        && parent
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("AddOns"))
+    {
+        return parent.to_path_buf();
+    }
+    if last.eq_ignore_ascii_case("AddOns") {
+        return path.to_path_buf();
+    }
+    if last.eq_ignore_ascii_case("Interface") {
+        return path.join("AddOns");
+    }
+    if is_wow_flavor_name(last) || path.join("Interface").is_dir() {
+        return path.join("Interface").join("AddOns");
+    }
+    wow_retail_addons_dir(path)
+}
+
+/// Resolves the first existing Retail `Interface/AddOns` directory from a list of WoW install roots.
+/// Prefers an existing `AddOns` folder; falls back to an existing `_retail_` folder whose `AddOns`
+/// directory can be created on install.
+pub fn detect_wow_retail_addons_dir_from(candidates: &[PathBuf]) -> Option<PathBuf> {
+    for root in candidates {
+        let addons = wow_retail_addons_dir(root);
+        if addons.is_dir() {
+            return Some(addons);
+        }
+    }
+    for root in candidates {
+        if root.join("_retail_").is_dir() {
+            return Some(wow_retail_addons_dir(root));
+        }
+    }
+    None
+}
+
+/// Auto-detects the Retail `Interface/AddOns` directory on the active OS.
+pub fn detect_wow_retail_addons_dir() -> Option<PathBuf> {
+    let candidates = wow_install_candidates();
+    detect_wow_retail_addons_dir_from(&candidates)
 }
 
 /// Retail WTF directory (SavedVariables) for a given World of Warcraft install root.
@@ -242,6 +310,82 @@ mod tests {
         let candidates = wow_install_candidates_windows();
         assert!(candidates.contains(&PathBuf::from(r"C:\Program Files (x86)\World of Warcraft")));
         assert!(candidates.contains(&PathBuf::from(r"C:\Program Files\World of Warcraft")));
+        assert!(candidates.contains(&PathBuf::from(r"D:\Blizzard\World of Warcraft")));
+    }
+
+    #[test]
+    fn normalize_addons_choice_handles_all_wow_folder_levels() {
+        let expected_win = PathBuf::from(r"D:\Blizzard\World of Warcraft")
+            .join("_retail_")
+            .join("Interface")
+            .join("AddOns");
+        assert_eq!(
+            normalize_addons_choice(Path::new(r"D:\Blizzard\World of Warcraft")),
+            expected_win
+        );
+        assert_eq!(
+            normalize_addons_choice(&PathBuf::from(r"D:\Blizzard\World of Warcraft").join("_retail_")),
+            expected_win
+        );
+        assert_eq!(
+            normalize_addons_choice(
+                &PathBuf::from(r"D:\Blizzard\World of Warcraft").join("_retail_").join("Interface")
+            ),
+            expected_win
+        );
+        assert_eq!(normalize_addons_choice(&expected_win), expected_win);
+        assert_eq!(
+            normalize_addons_choice(&expected_win.join("NemBlitzBridge")),
+            expected_win
+        );
+
+        let expected_ptr = PathBuf::from("/Applications/World of Warcraft")
+            .join("_ptr_")
+            .join("Interface")
+            .join("AddOns");
+        assert_eq!(
+            normalize_addons_choice(&PathBuf::from("/Applications/World of Warcraft").join("_ptr_")),
+            expected_ptr
+        );
+
+        let expected_mac = PathBuf::from("/Applications/World of Warcraft")
+            .join("_retail_")
+            .join("Interface")
+            .join("AddOns");
+        assert_eq!(
+            normalize_addons_choice(Path::new("/Applications/World of Warcraft")),
+            expected_mac
+        );
+        assert_eq!(
+            normalize_addons_choice(&expected_mac.join("nemblitzbridge")),
+            expected_mac
+        );
+    }
+
+    #[test]
+    fn detect_wow_retail_addons_dir_prefers_existing_addons_over_bare_retail() {
+        let base = std::env::temp_dir().join(format!(
+            "nbc_platform_detect_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let root_a = base.join("WoW_A");
+        let root_b = base.join("WoW_B");
+        std::fs::create_dir_all(root_a.join("_retail_")).unwrap();
+        let b_addons = wow_retail_addons_dir(&root_b);
+        std::fs::create_dir_all(&b_addons).unwrap();
+
+        let detected = detect_wow_retail_addons_dir_from(&[root_a.clone(), root_b.clone()]);
+        assert_eq!(detected, Some(b_addons));
+
+        // If only bare `_retail_` exists, still resolves its AddOns path.
+        let detected_bare = detect_wow_retail_addons_dir_from(&[root_a.clone()]);
+        assert_eq!(detected_bare, Some(wow_retail_addons_dir(&root_a)));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
