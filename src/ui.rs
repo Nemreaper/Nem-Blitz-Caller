@@ -18,8 +18,11 @@ use crate::platform::{self, CMD_KEY_LABEL};
 use crate::specs::{Class, Role, SPEC_COUNT, spec, specs_of};
 use crate::strategy::{Map, Side, generate};
 use crate::theme::{
-    self, ACCENT, ACCENT_DIM, BG, BG_SIDE, BORDER, CARD, CARD_DONE, CARD_HOVER, GREEN, ROLE_HEALER, ROLE_TANK, TEXT,
-    TEXT_DIM, TEXT_WEAK, font, font_bold, mix, readable_class_color, text_on,
+    self, ACCENT, ACCENT_DIM, BG, BG_SIDE, BORDER, CARD, CARD_DONE, CARD_HOVER, GREEN, HORDE, ROLE_HEALER, ROLE_TANK,
+    TEXT, TEXT_DIM, TEXT_WEAK, font, font_bold, mix, readable_class_color, text_on,
+};
+use crate::updater::{
+    self, CURRENT_VERSION, MSG_MACOS_GATEKEEPER_NOTE, MSG_MACOS_PERMISSION_DENIED, UpdaterController, UpdaterState,
 };
 
 const FLASH_SECS: f64 = 1.2;
@@ -340,6 +343,7 @@ pub struct BlitzApp {
     bridge_banner_dismissed: bool,
     bridge_drawer_open: bool,
     bridge_notice: Option<BridgeNotice>,
+    updater: UpdaterController,
 }
 
 impl BlitzApp {
@@ -400,6 +404,10 @@ impl BlitzApp {
             } else {
                 (None, None, BridgeStatus::NotInstalled, true, false)
             };
+        let mut updater = UpdaterController::new();
+        if persist_prefs {
+            updater.start_check(false, cc.egui_ctx.clone());
+        }
         Self {
             map,
             built_map: map,
@@ -445,6 +453,7 @@ impl BlitzApp {
             bridge_banner_dismissed,
             bridge_drawer_open,
             bridge_notice: None,
+            updater,
         }
     }
 
@@ -877,6 +886,14 @@ impl BlitzApp {
                                 self.refresh_bridge_status();
                             }
                         }
+
+                        if let Some(pill_label) = self.updater.top_pill_label() {
+                            let upd_resp = update_top_pill(ui, &pill_label, self.updater.drawer_open());
+                            if upd_resp.clicked() {
+                                clear_focus(ui, upd_resp.id);
+                                self.updater.toggle_drawer();
+                            }
+                        }
                     }
                 }
             });
@@ -996,6 +1013,262 @@ impl BlitzApp {
                         }
                     }
                 });
+
+                // Quiet manual app-update check footer row (Setup view only).
+                ui.add_space(2.0);
+                section_rule(ui);
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.label(
+                        egui::RichText::new(format!("Nem: Blitz Caller v{CURRENT_VERSION}"))
+                            .font(font(11.5))
+                            .color(TEXT_DIM),
+                    );
+
+                    match self.updater.state() {
+                        UpdaterState::Checking { .. } => {
+                            ui.label(egui::RichText::new("Checking for updates…").font(font(11.5)).color(TEXT_WEAK));
+                        }
+                        UpdaterState::UpToDate { manual: true } => {
+                            ui.label(egui::RichText::new("✓").font(font_bold(11.5)).color(GREEN));
+                            ui.label(
+                                egui::RichText::new(format!("Up to date (v{CURRENT_VERSION})"))
+                                    .font(font(11.5))
+                                    .color(TEXT_WEAK),
+                            );
+                        }
+                        UpdaterState::Available(info) => {
+                            ui.label(
+                                egui::RichText::new(format!("Version v{} is available.", info.version))
+                                    .font(font(11.5))
+                                    .color(ACCENT),
+                            );
+                        }
+                        _ => {}
+                    }
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let can_check = !self.updater.is_busy();
+                        let check_resp = small_button(ui, "Check for updates", can_check);
+                        if check_resp.clicked() {
+                            clear_focus(ui, check_resp.id);
+                            self.updater.start_check(true, ui.ctx().clone());
+                        }
+                    });
+                });
+            });
+    }
+
+    // --------------------------------------------------------- update drawer
+
+    fn update_drawer(&mut self, ui: &mut Ui) {
+        let state = self.updater.state().clone();
+        let is_error = matches!(state, UpdaterState::Error { .. });
+        let fill = if is_error { mix(CARD, HORDE, 0.22) } else { CARD };
+        let border = if is_error { HORDE } else { BORDER };
+
+        Frame::new()
+            .fill(fill)
+            .stroke(Stroke::new(1.0, border))
+            .corner_radius(CornerRadius::same(theme::RADIUS))
+            .inner_margin(Margin::symmetric(12, 7))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 5.0;
+
+                match state {
+                    UpdaterState::Available(info) => {
+                        // Row 1: status + version transition chip + dismiss (snooze for session).
+                        ui.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.label(
+                                egui::RichText::new(format!("Version v{} is available.", info.version))
+                                    .font(font_bold(13.0))
+                                    .color(TEXT),
+                            );
+                            version_transition_chip(ui, CURRENT_VERSION, &info.version);
+
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let dismiss = bridge_dismiss_button(ui).on_hover_text("Remind me next launch");
+                                if dismiss.clicked() {
+                                    clear_focus(ui, dismiss.id);
+                                    self.updater.dismiss_drawer();
+                                }
+                            });
+                        });
+
+                        // Row 2: 1-line summary + Release notes link + Download & Update CTA.
+                        ui.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                let cta = update_primary_button(ui, "Download & Update");
+                                if cta.clicked() {
+                                    clear_focus(ui, cta.id);
+                                    self.updater.start_download(info.clone(), ui.ctx().clone());
+                                }
+
+                                let notes = update_link_button(ui, "Release notes");
+                                if notes.clicked() {
+                                    clear_focus(ui, notes.id);
+                                    updater::open_url_in_browser(&info.release_url);
+                                }
+
+                                if let Some(summary) = &info.summary {
+                                    let avail_w = (ui.available_width() - 4.0).max(0.0);
+                                    if avail_w > 60.0 {
+                                        let (rect, _) = ui.allocate_exact_size(vec2(avail_w, 20.0), Sense::hover());
+                                        let mut job = LayoutJob::single_section(
+                                            summary.clone(),
+                                            egui::TextFormat::simple(font(12.0), TEXT_WEAK),
+                                        );
+                                        job.wrap.max_width = avail_w;
+                                        job.wrap.max_rows = 1;
+                                        let galley = ui.painter().layout_job(job);
+                                        ui.painter().galley(
+                                            egui::pos2(rect.left(), rect.center().y - galley.size().y * 0.5),
+                                            galley,
+                                            TEXT_WEAK,
+                                        );
+                                    }
+                                }
+                            });
+                        });
+                    }
+                    UpdaterState::Downloading {
+                        info: _,
+                        downloaded,
+                        total,
+                    } => {
+                        ui.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.label(egui::RichText::new("Downloading…").font(font_bold(12.5)).color(TEXT));
+                            let progress_txt = match total {
+                                Some(tot) if tot > 0 => format!("{} / {}", format_mb(downloaded), format_mb(tot)),
+                                _ => format_mb(downloaded),
+                            };
+                            ui.label(egui::RichText::new(progress_txt).font(font(12.0)).color(TEXT_WEAK));
+
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let cancel = bridge_secondary_button(ui, "Cancel");
+                                if cancel.clicked() {
+                                    clear_focus(ui, cancel.id);
+                                    self.updater.cancel_download();
+                                }
+                            });
+                        });
+
+                        let frac = total.filter(|&t| t > 0).map(|t| (downloaded as f32 / t as f32).clamp(0.0, 1.0));
+                        update_progress_bar(ui, frac);
+                    }
+                    UpdaterState::Verifying { .. } => {
+                        ui.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.label(egui::RichText::new("Verifying checksum…").font(font_bold(12.5)).color(TEXT));
+
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let cancel = bridge_secondary_button(ui, "Cancel");
+                                if cancel.clicked() {
+                                    clear_focus(ui, cancel.id);
+                                    self.updater.cancel_download();
+                                }
+                            });
+                        });
+
+                        update_progress_bar(ui, None);
+                    }
+                    UpdaterState::Restarting { version } => {
+                        ui.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.label(egui::RichText::new("✓").font(font_bold(13.0)).color(GREEN));
+                            ui.label(
+                                egui::RichText::new(format!("Updating to v{version} and restarting…"))
+                                    .font(font_bold(13.0))
+                                    .color(TEXT),
+                            );
+                        });
+                    }
+                    UpdaterState::MacOsFinderFallback {
+                        version,
+                        app_path,
+                        permission_denied,
+                    } => {
+                        ui.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let dismiss = bridge_dismiss_button(ui);
+                                if dismiss.clicked() {
+                                    clear_focus(ui, dismiss.id);
+                                    self.updater.dismiss_drawer();
+                                }
+                                let show_btn = update_primary_button(ui, "Show in Finder");
+                                if show_btn.clicked() {
+                                    clear_focus(ui, show_btn.id);
+                                    updater::reveal_in_finder(&app_path);
+                                }
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    let msg = if permission_denied {
+                                        MSG_MACOS_PERMISSION_DENIED.to_string()
+                                    } else {
+                                        format!(
+                                            "Downloaded and verified v{version}. Drag the new app into Applications to replace the old one."
+                                        )
+                                    };
+                                    if !permission_denied {
+                                        ui.label(egui::RichText::new("✓").font(font_bold(12.5)).color(GREEN));
+                                    }
+                                    ui.label(egui::RichText::new(msg).font(font(12.5)).color(TEXT));
+                                });
+                            });
+                        });
+
+                        ui.label(
+                            egui::RichText::new(MSG_MACOS_GATEKEEPER_NOTE)
+                                .font(font(11.5))
+                                .color(TEXT_WEAK),
+                        );
+                    }
+                    UpdaterState::Error {
+                        message,
+                        retry_release,
+                        release_url,
+                    } => {
+                        ui.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let dismiss = bridge_dismiss_button(ui);
+                                if dismiss.clicked() {
+                                    clear_focus(ui, dismiss.id);
+                                    self.updater.dismiss_drawer();
+                                }
+
+                                let gh_btn = bridge_secondary_button(ui, "Open GitHub Release");
+                                if gh_btn.clicked() {
+                                    clear_focus(ui, gh_btn.id);
+                                    updater::open_url_in_browser(&release_url);
+                                }
+
+                                let retry_btn = bridge_secondary_button(ui, "Retry");
+                                if retry_btn.clicked() {
+                                    clear_focus(ui, retry_btn.id);
+                                    if let Some(info) = retry_release.clone() {
+                                        self.updater.start_download(info, ui.ctx().clone());
+                                    } else {
+                                        self.updater.start_check(true, ui.ctx().clone());
+                                    }
+                                }
+
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    ui.label(egui::RichText::new(&message).font(font(12.5)).color(TEXT));
+                                });
+                            });
+                        });
+                    }
+                    UpdaterState::Idle | UpdaterState::Checking { .. } | UpdaterState::UpToDate { .. } => {}
+                }
             });
     }
 
@@ -1944,6 +2217,15 @@ impl eframe::App for BlitzApp {
         // Snapshot widget focus before any panel button can clear focus on Space/Enter activation.
         self.had_focus_at_frame_start = ui.ctx().memory(|m| m.focused().is_some());
 
+        // Poll background auto-updater events and request clean exit after verified swap/relaunch.
+        self.updater.poll();
+        if self.updater.take_should_close() {
+            ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+        }
+        if self.updater.is_busy() {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }
+
         // Apply pending MinInnerSize on the frame after zoom_factor changed (egui-winit scales by active zoom).
         if self.pending_min_size {
             self.pending_min_size = false;
@@ -2060,6 +2342,17 @@ impl eframe::App for BlitzApp {
             .show(ui, |ui| self.top_bar(ui));
         let r = top_resp.response.rect;
         ui.painter().line_segment([egui::pos2(r.left(), r.bottom() - 0.5), egui::pos2(r.right(), r.bottom() - 0.5)], Stroke::new(1.0, BORDER));
+
+        if !self.match_view && self.updater.drawer_open() {
+            let upd_resp = egui::Panel::top("update_drawer")
+                .frame(Frame::new().fill(BG_SIDE).inner_margin(Margin::symmetric(14, 6)))
+                .show(ui, |ui| self.update_drawer(ui));
+            let ur = upd_resp.response.rect;
+            ui.painter().line_segment(
+                [egui::pos2(ur.left(), ur.bottom() - 0.5), egui::pos2(ur.right(), ur.bottom() - 0.5)],
+                Stroke::new(1.0, BORDER),
+            );
+        }
 
         if !self.match_view && self.bridge_drawer_open {
             let drawer_resp = egui::Panel::top("bridge_drawer")
@@ -2681,6 +2974,115 @@ fn bridge_dismiss_button(ui: &mut Ui) -> egui::Response {
     resp
 }
 
+/// Top-bar app-update trigger pill (Setup view only, 6px left of Bridge pill).
+fn update_top_pill(ui: &mut Ui, label: &str, drawer_open: bool) -> egui::Response {
+    let g = ui.painter().layout_no_wrap(label.to_string(), font_bold(12.5), TEXT);
+    let w = g.size().x + 28.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 26.0), Sense::click());
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    let p = ui.painter();
+    let r = CornerRadius::same(theme::RADIUS);
+
+    let fill = if resp.hovered() || drawer_open {
+        mix(ACCENT_DIM, ACCENT, 0.25)
+    } else {
+        ACCENT_DIM
+    };
+    let stroke = if resp.has_focus() {
+        Stroke::new(1.5, Color32::WHITE)
+    } else {
+        Stroke::new(1.0, ACCENT)
+    };
+    p.rect_filled(rect, r, fill);
+    p.rect_stroke(rect, r, stroke, StrokeKind::Inside);
+
+    // Leading 4px ACCENT indicator dot.
+    let dot_center = egui::pos2(rect.left() + 10.0, rect.center().y);
+    p.circle_filled(dot_center, 2.5, ACCENT);
+    p.galley(
+        egui::pos2(dot_center.x + 7.0, rect.center().y - g.size().y * 0.5),
+        g,
+        TEXT,
+    );
+    resp
+}
+
+fn version_transition_chip(ui: &mut Ui, from_ver: &str, to_ver: &str) {
+    let mut job = LayoutJob::default();
+    let mono = FontId::new(12.0, FontFamily::Monospace);
+    job.append(&format!("v{from_ver} → "), 0.0, egui::TextFormat::simple(mono.clone(), TEXT_WEAK));
+    job.append(&format!("v{to_ver}"), 0.0, egui::TextFormat::simple(mono, ACCENT));
+    let galley = ui.painter().layout_job(job);
+    let (rect, _) = ui.allocate_exact_size(vec2(galley.size().x + 12.0, 22.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(4), BG_SIDE);
+    p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+    p.galley(rect.center() - galley.size() * 0.5, galley, TEXT);
+}
+
+fn update_primary_button(ui: &mut Ui, text: &str) -> egui::Response {
+    let fg = text_on(ACCENT);
+    let g = ui.painter().layout_no_wrap(text.to_string(), font_bold(12.5), fg);
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 20.0, 28.0), Sense::click());
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    let p = ui.painter();
+    let r = CornerRadius::same(theme::RADIUS);
+    let fill = if resp.hovered() { mix(ACCENT, Color32::WHITE, 0.12) } else { ACCENT };
+    p.rect_filled(rect, r, fill);
+    if resp.has_focus() {
+        p.rect_stroke(rect, r, Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
+    }
+    p.text(rect.center(), Align2::CENTER_CENTER, text, font_bold(12.5), fg);
+    resp
+}
+
+fn update_link_button(ui: &mut Ui, text: &str) -> egui::Response {
+    let g = ui.painter().layout_no_wrap(text.to_string(), font(12.0), ACCENT);
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 4.0, 22.0), Sense::click());
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    let p = ui.painter();
+    let col = if resp.hovered() { mix(ACCENT, Color32::WHITE, 0.18) } else { ACCENT };
+    let text_pos = egui::pos2(rect.left() + 2.0, rect.center().y - g.size().y * 0.5);
+    p.text(egui::pos2(text_pos.x, rect.center().y), Align2::LEFT_CENTER, text, font(12.0), col);
+    if resp.hovered() {
+        let y = rect.center().y + g.size().y * 0.5 + 1.0;
+        p.line_segment([egui::pos2(rect.left() + 2.0, y), egui::pos2(rect.right() - 2.0, y)], Stroke::new(1.0, col));
+    }
+    resp
+}
+
+fn update_progress_bar(ui: &mut Ui, fraction: Option<f32>) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 8.0), Sense::hover());
+    let p = ui.painter();
+    let r = CornerRadius::same(4);
+    p.rect_filled(rect, r, BG_SIDE);
+    p.rect_stroke(rect, r, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+    match fraction {
+        Some(f) => {
+            let fill_w = (rect.width() * f.clamp(0.0, 1.0)).max(if f > 0.0 { 6.0 } else { 0.0 });
+            if fill_w > 0.0 {
+                let fill_rect = Rect::from_min_size(rect.min, vec2(fill_w, rect.height()));
+                p.rect_filled(fill_rect, r, ACCENT);
+            }
+        }
+        None => {
+            // Smooth indeterminate pulse while verifying SHA-256 or downloading without Content-Length.
+            let t = ui.ctx().input(|i| i.time) as f32;
+            let bar_w = (rect.width() * 0.28).max(32.0);
+            let travel = (rect.width() - bar_w).max(0.0);
+            let phase = (t * 0.85) % 2.0;
+            let pos = if phase <= 1.0 { phase } else { 2.0 - phase };
+            let fill_rect = Rect::from_min_size(egui::pos2(rect.left() + travel * pos, rect.top()), vec2(bar_w, rect.height()));
+            p.rect_filled(fill_rect, r, ACCENT);
+        }
+    }
+}
+
+fn format_mb(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+}
+
 fn small_button(ui: &mut Ui, text: &str, enabled: bool) -> egui::Response {
     let g = ui.painter().layout_no_wrap(text.to_string(), font(12.5), TEXT);
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 16.0, 25.0), if enabled { Sense::click() } else { Sense::hover() });
@@ -2786,6 +3188,7 @@ mod state_tests {
             bridge_banner_dismissed: false,
             bridge_drawer_open: false,
             bridge_notice: None,
+            updater: UpdaterController::new(),
         };
         (ctx, app)
     }

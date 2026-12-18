@@ -260,6 +260,44 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          VERSION="${TAG#v}"
+          cd release-assets
+          rm -f SHA256SUMS.txt
+          shopt -s nullglob
+          ZIPS=( *.zip )
+          if [ "${#ZIPS[@]}" -ne 3 ]; then
+            echo "::error::Expected 3 release ZIPs in release-assets/, found ${#ZIPS[@]}: ${ZIPS[*]}" >&2
+            exit 1
+          fi
+          if [ ! -f "NemBlitzCaller-v${VERSION}-macOS-Universal.zip" ]; then
+            echo "::error::Missing NemBlitzCaller-v${VERSION}-macOS-Universal.zip" >&2
+            exit 1
+          fi
+          if [ ! -f "NemBlitzCaller-win64.zip" ]; then
+            echo "::error::Missing NemBlitzCaller-win64.zip" >&2
+            exit 1
+          fi
+          BRIDGE_ZIPS=( NemBlitzBridge-*.zip )
+          if [ "${#BRIDGE_ZIPS[@]}" -ne 1 ]; then
+            echo "::error::Expected 1 NemBlitzBridge-*.zip, found ${#BRIDGE_ZIPS[@]}" >&2
+            exit 1
+          fi
+          mapfile -t SORTED_ZIPS < <(printf '%s\n' "${ZIPS[@]}" | sort)
+          sha256sum "${SORTED_ZIPS[@]}" > SHA256SUMS.txt
+          if [ ! -s SHA256SUMS.txt ] || [ "$(wc -l < SHA256SUMS.txt)" -ne 3 ]; then
+            echo "::error::SHA256SUMS.txt generation failed or incomplete" >&2
+            exit 1
+          fi
+          sha256sum -c SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
       - name: List release assets
         shell: bash
         run: ls -lh release-assets

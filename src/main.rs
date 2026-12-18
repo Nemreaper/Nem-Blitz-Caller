@@ -9,6 +9,7 @@ mod specs;
 mod strategy;
 mod theme;
 mod ui;
+mod updater;
 
 use std::sync::Arc;
 
@@ -25,6 +26,7 @@ fn icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result {
+    updater::cleanup_stale_old_binary();
     let demo = std::env::args().skip_while(|a| a != "--demo-state").nth(1);
     let (init_size, min_size) = match demo.as_deref() {
         Some("min-960") => ([960.0, 620.0], [960.0, 620.0]),
