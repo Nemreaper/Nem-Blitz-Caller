@@ -910,10 +910,18 @@ where
     let old_exe = old_binary_path(current_exe);
     let new_exe = new_binary_temp_path(current_exe);
 
-    if !current_exe.exists() && old_exe.exists() {
+    let live_exists = fs::symlink_metadata(current_exe).is_ok();
+    let backup_exists = fs::symlink_metadata(&old_exe).is_ok();
+    if backup_exists {
+        if !live_exists {
+            return Err(format!(
+                "refusing to overwrite backup {}: live executable {} is missing after a prior failed update; restore the backup before retrying",
+                old_exe.display(),
+                current_exe.display()
+            ));
+        }
         return Err(format!(
-            "live executable {} is missing while backup {} exists; aborting to preserve backup",
-            current_exe.display(),
+            "refusing to overwrite existing backup {} while retrying update; restore or remove it before retrying",
             old_exe.display()
         ));
     }
@@ -921,8 +929,6 @@ where
     let _ = fs::remove_file(&new_exe);
     fs::copy(staged_exe, &new_exe)
         .map_err(|e| format!("failed to stage new binary beside executable: {e}"))?;
-
-    let _ = fs::remove_file(&old_exe);
 
     if let Err(e) = move_fn(current_exe, &old_exe) {
         let _ = fs::remove_file(&new_exe);
@@ -1206,10 +1212,18 @@ where
     let temp_dst = parent.join(format!(".NemBlitzCaller.new.{pid}.app"));
     let failed_dst = parent.join(format!(".NemBlitzCaller.failed.{pid}.app"));
 
-    if !app_dst.exists() && backup.exists() {
+    let live_exists = fs::symlink_metadata(app_dst).is_ok();
+    let backup_exists = fs::symlink_metadata(&backup).is_ok();
+    if backup_exists {
+        if !live_exists {
+            return Err(format!(
+                "refusing to remove backup bundle {}: live app bundle {} is missing after a prior failed update; restore the backup before retrying",
+                backup.display(),
+                app_dst.display()
+            ));
+        }
         return Err(format!(
-            "live app bundle {} is missing while backup {} exists; aborting to preserve backup",
-            app_dst.display(),
+            "refusing to remove existing backup bundle {} while retrying update; restore or remove it before retrying",
             backup.display()
         ));
     }
@@ -1223,8 +1237,6 @@ where
             permission_denied: true,
         });
     }
-
-    let _ = fs::remove_dir_all(&backup);
 
     if fs::rename(app_dst, &backup).is_err() {
         let _ = fs::remove_dir_all(&temp_dst);
@@ -2441,6 +2453,7 @@ mod tests {
         assert!(err.contains("rollback locked"), "missing rollback error: {err}");
 
         // 3. Step-3 install move fails AND rollback move fails -> BOTH errors are surfaced.
+        let _ = fs::remove_file(&old_exe);
         fs::write(&current_exe, b"old-0.3.0").unwrap();
         fs::write(&staged_exe, b"new-0.4.0").unwrap();
         let mut step_calls = 0usize;
@@ -2641,7 +2654,7 @@ mod tests {
         .unwrap_err();
         assert!(!move_called, "swap must abort before invoking move_fn");
         assert!(
-            err.contains("preserve backup"),
+            err.contains("refusing to overwrite backup") && err.contains("live executable"),
             "expected backup preservation message, got: {err}"
         );
         assert_eq!(
@@ -2653,6 +2666,7 @@ mod tests {
 
         // Also verify apply_windows_swap_and_launch + format_worker_error preserve full rollback detail
         // (never collapsing to generic MSG_DOWNLOAD_FAILED).
+        let _ = fs::remove_file(&old_exe);
         fs::write(&current_exe, b"old-0.3.0").unwrap();
         let mut calls = 0usize;
         let apply_err = apply_windows_swap_and_launch(
@@ -2783,7 +2797,7 @@ mod tests {
         })
         .unwrap_err();
         assert!(
-            err.contains("preserve backup"),
+            err.contains("refusing to remove backup bundle") && err.contains("live app bundle"),
             "expected backup preservation message, got: {err}"
         );
         assert_eq!(
@@ -2796,6 +2810,95 @@ mod tests {
         let _ = fs::remove_dir(sym_contents_app.join("Contents"));
         let _ = fs::remove_dir(sym_macos_app.join("Contents").join("MacOS"));
         let _ = fs::remove_dir(&sym_root_app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn windows_swap_refuses_retry_when_live_and_backup_both_exist() {
+        let dir = unique_temp_dir("nbc_win_live_and_backup_retry");
+        let current_exe = dir.join("NemBlitzCaller.exe");
+        let staged_exe = dir.join("staged_NemBlitzCaller.exe");
+        let old_exe = old_binary_path(&current_exe);
+        let new_exe = new_binary_temp_path(&current_exe);
+
+        fs::write(&current_exe, b"live-broken-0.4.0").unwrap();
+        fs::write(&old_exe, b"last-known-good-0.3.0").unwrap();
+        fs::write(&staged_exe, b"retry-new-0.4.1").unwrap();
+        assert!(current_exe.exists() && old_exe.exists());
+
+        let mut move_called = false;
+        let err = swap_binary_in_place_with(&current_exe, &staged_exe, |_, _| {
+            move_called = true;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(!move_called, "move_fn must not be invoked when backup exists");
+        assert!(
+            err.contains("refusing to overwrite existing backup"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(
+            fs::read(&old_exe).unwrap(),
+            b"last-known-good-0.3.0",
+            "existing .old backup must remain completely untouched"
+        );
+        assert_eq!(
+            fs::read(&current_exe).unwrap(),
+            b"live-broken-0.4.0",
+            "live executable must remain completely untouched"
+        );
+        assert!(!new_exe.exists(), "temp .new file must not be created");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn macos_swap_refuses_retry_when_live_and_backup_both_exist() {
+        let dir = unique_temp_dir("nbc_macos_live_and_backup_retry");
+        let create_bundle = |root: &Path, marker: &[u8]| {
+            let macos = root.join("Contents").join("MacOS");
+            fs::create_dir_all(&macos).unwrap();
+            fs::write(macos.join("NemBlitzCaller"), marker).unwrap();
+            fs::write(
+                root.join("Contents").join("Info.plist"),
+                b"<plist><dict></dict></plist>",
+            )
+            .unwrap();
+        };
+
+        let staged_app = dir.join("Staged.app");
+        create_bundle(&staged_app, b"retry-new-0.4.1");
+
+        let apps_dir = dir.join("Applications");
+        fs::create_dir_all(&apps_dir).unwrap();
+        let app_dst = apps_dir.join("Nem Blitz Caller.app");
+        let backup_path = apps_dir.join(format!(".NemBlitzCaller.old.{}.app", std::process::id()));
+        let temp_dst = apps_dir.join(format!(".NemBlitzCaller.new.{}.app", std::process::id()));
+
+        create_bundle(&app_dst, b"live-broken-0.4.0");
+        create_bundle(&backup_path, b"last-known-good-0.3.0");
+        assert!(app_dst.exists() && backup_path.exists());
+
+        let err = swap_macos_app_bundle_and_launch(&staged_app, &app_dst, &apps_dir, |_| {
+            panic!("launch_fn must not be called when backup bundle already exists");
+        })
+        .unwrap_err();
+        assert!(
+            err.contains("refusing to remove existing backup bundle"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(
+            fs::read(backup_path.join("Contents").join("MacOS").join("NemBlitzCaller")).unwrap(),
+            b"last-known-good-0.3.0",
+            "existing backup bundle must remain completely untouched"
+        );
+        assert_eq!(
+            fs::read(app_dst.join("Contents").join("MacOS").join("NemBlitzCaller")).unwrap(),
+            b"live-broken-0.4.0",
+            "live app bundle must remain completely untouched"
+        );
+        assert!(!temp_dst.exists(), "temp staging bundle must not be created");
+
         let _ = fs::remove_dir_all(&dir);
     }
 }
