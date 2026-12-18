@@ -22,7 +22,7 @@ use crate::theme::{
     TEXT, TEXT_DIM, TEXT_WEAK, font, font_bold, mix, readable_class_color, text_on,
 };
 use crate::updater::{
-    self, CURRENT_VERSION, MSG_MACOS_GATEKEEPER_NOTE, MSG_MACOS_PERMISSION_DENIED, UpdaterController, UpdaterState,
+    self, CURRENT_VERSION, UpdaterController, UpdaterState,
 };
 
 const FLASH_SECS: f64 = 1.2;
@@ -915,7 +915,7 @@ impl BlitzApp {
                 ui.spacing_mut().item_spacing.y = 4.0;
 
                 // Row 1: headline + status pill + truncated path readout + right-aligned action buttons.
-                ui.horizontal_centered(|ui| {
+                ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     ui.label(egui::RichText::new("NemBlitzBridge addon").font(font_bold(13.0)).color(TEXT));
                     bridge_status_chip(ui, &self.bridge_status);
@@ -992,7 +992,7 @@ impl BlitzApp {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     match &self.bridge_notice {
                         Some(BridgeNotice::Installed) => {
-                            ui.label(egui::RichText::new("✓").font(font_bold(11.5)).color(GREEN));
+                            status_dot(ui, GREEN);
                             ui.label(
                                 egui::RichText::new("Installed. Type /reload if WoW is already open.")
                                     .font(font(11.5))
@@ -1017,7 +1017,7 @@ impl BlitzApp {
                 // Quiet manual app-update check footer row (Setup view only).
                 ui.add_space(2.0);
                 section_rule(ui);
-                ui.horizontal_centered(|ui| {
+                ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     ui.label(
                         egui::RichText::new(format!("Nem: Blitz Caller v{CURRENT_VERSION}"))
@@ -1030,7 +1030,7 @@ impl BlitzApp {
                             ui.label(egui::RichText::new("Checking for updates…").font(font(11.5)).color(TEXT_WEAK));
                         }
                         UpdaterState::UpToDate { manual: true } => {
-                            ui.label(egui::RichText::new("✓").font(font_bold(11.5)).color(GREEN));
+                            status_dot(ui, GREEN);
                             ui.label(
                                 egui::RichText::new(format!("Up to date (v{CURRENT_VERSION})"))
                                     .font(font(11.5))
@@ -1079,7 +1079,7 @@ impl BlitzApp {
                 match state {
                     UpdaterState::Available(info) => {
                         // Row 1: status + version transition chip + dismiss (snooze for session).
-                        ui.horizontal_centered(|ui| {
+                        ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             ui.label(
                                 egui::RichText::new(format!("Version v{} is available.", info.version))
@@ -1097,15 +1097,15 @@ impl BlitzApp {
                             });
                         });
 
-                        // Row 2: 1-line summary + Release notes link + Download & Update CTA.
-                        ui.horizontal_centered(|ui| {
+                        // Row 2: 1-line summary + Release notes link + Download on GitHub CTA.
+                        ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.spacing_mut().item_spacing.x = 8.0;
-                                let cta = update_primary_button(ui, "Download & Update");
+                                let cta = update_primary_button(ui, "Download on GitHub");
                                 if cta.clicked() {
                                     clear_focus(ui, cta.id);
-                                    self.updater.start_download(info.clone(), ui.ctx().clone());
+                                    updater::open_url_in_browser(&info.release_url);
                                 }
 
                                 let notes = update_link_button(ui, "Release notes");
@@ -1135,107 +1135,11 @@ impl BlitzApp {
                             });
                         });
                     }
-                    UpdaterState::Downloading {
-                        info: _,
-                        downloaded,
-                        total,
-                    } => {
-                        ui.horizontal_centered(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            ui.label(egui::RichText::new("Downloading…").font(font_bold(12.5)).color(TEXT));
-                            let progress_txt = match total {
-                                Some(tot) if tot > 0 => format!("{} / {}", format_mb(downloaded), format_mb(tot)),
-                                _ => format_mb(downloaded),
-                            };
-                            ui.label(egui::RichText::new(progress_txt).font(font(12.0)).color(TEXT_WEAK));
-
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let cancel = bridge_secondary_button(ui, "Cancel");
-                                if cancel.clicked() {
-                                    clear_focus(ui, cancel.id);
-                                    self.updater.cancel_download();
-                                }
-                            });
-                        });
-
-                        let frac = total.filter(|&t| t > 0).map(|t| (downloaded as f32 / t as f32).clamp(0.0, 1.0));
-                        update_progress_bar(ui, frac);
-                    }
-                    UpdaterState::Verifying { .. } => {
-                        ui.horizontal_centered(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            ui.label(egui::RichText::new("Verifying checksum…").font(font_bold(12.5)).color(TEXT));
-
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let cancel = bridge_secondary_button(ui, "Cancel");
-                                if cancel.clicked() {
-                                    clear_focus(ui, cancel.id);
-                                    self.updater.cancel_download();
-                                }
-                            });
-                        });
-
-                        update_progress_bar(ui, None);
-                    }
-                    UpdaterState::Restarting { version } => {
-                        ui.horizontal_centered(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            ui.label(egui::RichText::new("✓").font(font_bold(13.0)).color(GREEN));
-                            ui.label(
-                                egui::RichText::new(format!("Updating to v{version} and restarting…"))
-                                    .font(font_bold(13.0))
-                                    .color(TEXT),
-                            );
-                        });
-                    }
-                    UpdaterState::MacOsFinderFallback {
-                        version,
-                        app_path,
-                        permission_denied,
-                    } => {
-                        ui.horizontal_centered(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                let dismiss = bridge_dismiss_button(ui);
-                                if dismiss.clicked() {
-                                    clear_focus(ui, dismiss.id);
-                                    self.updater.dismiss_drawer();
-                                }
-                                let show_btn = update_primary_button(ui, "Show in Finder");
-                                if show_btn.clicked() {
-                                    clear_focus(ui, show_btn.id);
-                                    updater::reveal_in_finder(&app_path);
-                                }
-                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    let msg = if permission_denied {
-                                        MSG_MACOS_PERMISSION_DENIED.to_string()
-                                    } else {
-                                        format!(
-                                            "Downloaded and verified v{version}. Drag the new app into Applications to replace the old one."
-                                        )
-                                    };
-                                    if !permission_denied {
-                                        ui.label(egui::RichText::new("✓").font(font_bold(12.5)).color(GREEN));
-                                    }
-                                    ui.label(egui::RichText::new(msg).font(font(12.5)).color(TEXT));
-                                });
-                            });
-                        });
-
-                        ui.label(
-                            egui::RichText::new(MSG_MACOS_GATEKEEPER_NOTE)
-                                .font(font(11.5))
-                                .color(TEXT_WEAK),
-                        );
-                    }
                     UpdaterState::Error {
                         message,
-                        retry_release,
                         release_url,
                     } => {
-                        ui.horizontal_centered(|ui| {
+                        ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -1254,11 +1158,7 @@ impl BlitzApp {
                                 let retry_btn = bridge_secondary_button(ui, "Retry");
                                 if retry_btn.clicked() {
                                     clear_focus(ui, retry_btn.id);
-                                    if let Some(info) = retry_release.clone() {
-                                        self.updater.start_download(info, ui.ctx().clone());
-                                    } else {
-                                        self.updater.start_check(true, ui.ctx().clone());
-                                    }
+                                    self.updater.start_check(true, ui.ctx().clone());
                                 }
 
                                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -2212,16 +2112,13 @@ impl BlitzApp {
     }
 }
 
-impl eframe::App for BlitzApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+impl BlitzApp {
+    fn render_frame(&mut self, ui: &mut Ui) -> (Option<Rect>, Option<Rect>, Rect) {
         // Snapshot widget focus before any panel button can clear focus on Space/Enter activation.
         self.had_focus_at_frame_start = ui.ctx().memory(|m| m.focused().is_some());
 
-        // Poll background auto-updater events and request clean exit after verified swap/relaunch.
+        // Poll background update-check events.
         self.updater.poll();
-        if self.updater.take_should_close() {
-            ui.ctx().send_viewport_cmd(ViewportCommand::Close);
-        }
         if self.updater.is_busy() {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
@@ -2343,22 +2240,26 @@ impl eframe::App for BlitzApp {
         let r = top_resp.response.rect;
         ui.painter().line_segment([egui::pos2(r.left(), r.bottom() - 0.5), egui::pos2(r.right(), r.bottom() - 0.5)], Stroke::new(1.0, BORDER));
 
+        let mut update_drawer_rect = None;
         if !self.match_view && self.updater.drawer_open() {
             let upd_resp = egui::Panel::top("update_drawer")
                 .frame(Frame::new().fill(BG_SIDE).inner_margin(Margin::symmetric(14, 6)))
                 .show(ui, |ui| self.update_drawer(ui));
             let ur = upd_resp.response.rect;
+            update_drawer_rect = Some(ur);
             ui.painter().line_segment(
                 [egui::pos2(ur.left(), ur.bottom() - 0.5), egui::pos2(ur.right(), ur.bottom() - 0.5)],
                 Stroke::new(1.0, BORDER),
             );
         }
 
+        let mut bridge_drawer_rect = None;
         if !self.match_view && self.bridge_drawer_open {
             let drawer_resp = egui::Panel::top("bridge_drawer")
                 .frame(Frame::new().fill(BG_SIDE).inner_margin(Margin::symmetric(14, 6)))
                 .show(ui, |ui| self.bridge_drawer(ui));
             let dr = drawer_resp.response.rect;
+            bridge_drawer_rect = Some(dr);
             ui.painter().line_segment(
                 [egui::pos2(dr.left(), dr.bottom() - 0.5), egui::pos2(dr.right(), dr.bottom() - 0.5)],
                 Stroke::new(1.0, BORDER),
@@ -2401,13 +2302,20 @@ impl eframe::App for BlitzApp {
             ui.painter().line_segment([egui::pos2(tr.right() - 0.5, tr.top()), egui::pos2(tr.right() - 0.5, tr.bottom())], Stroke::new(1.0, BORDER));
         }
 
-        egui::CentralPanel::default()
+        let central_resp = egui::CentralPanel::default()
             .frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(16, 10)))
             .show(ui, |ui| self.strategy(ui));
 
         if self.dirty {
             ui.ctx().request_repaint();
         }
+        (update_drawer_rect, bridge_drawer_rect, central_resp.response.rect)
+    }
+}
+
+impl eframe::App for BlitzApp {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let _ = self.render_frame(ui);
     }
 }
 
@@ -2859,13 +2767,17 @@ fn bridge_top_pill(ui: &mut Ui, status: &BridgeStatus, drawer_open: bool) -> egu
             format!("NemBlitzBridge v{installed} -> v{bundled} update available"),
         ),
         BridgeStatus::Installed { version } => (
-            "Bridge ✓".to_string(),
+            "Bridge".to_string(),
             format!("NemBlitzBridge v{version} installed — click to manage"),
         ),
     };
     let installed = matches!(status, BridgeStatus::Installed { .. });
     let g = ui.painter().layout_no_wrap(label.clone(), font(12.5), TEXT);
-    let w = (g.size().x + 16.0).max(76.0);
+    let w = if installed {
+        (g.size().x + 28.0).max(76.0)
+    } else {
+        (g.size().x + 16.0).max(76.0)
+    };
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip);
     let p = ui.painter();
@@ -2895,15 +2807,26 @@ fn bridge_top_pill(ui: &mut Ui, status: &BridgeStatus, drawer_open: bool) -> egu
     p.rect_stroke(rect, r, stroke, StrokeKind::Inside);
 
     if installed {
-        let mut job = LayoutJob::default();
-        job.append("Bridge ", 0.0, egui::TextFormat::simple(font(12.5), TEXT_WEAK));
-        job.append("✓", 0.0, egui::TextFormat::simple(font_bold(12.5), GREEN));
-        let galley = p.layout_job(job);
-        p.galley(rect.center() - galley.size() * 0.5, galley, TEXT_WEAK);
+        let g = p.layout_no_wrap("Bridge".to_string(), font(12.5), TEXT_WEAK);
+        let dot_r = 3.0;
+        let gap = 6.0;
+        let content_w = dot_r * 2.0 + gap + g.size().x;
+        let start_x = rect.center().x - content_w * 0.5;
+        p.circle_filled(egui::pos2(start_x + dot_r, rect.center().y), dot_r, GREEN);
+        p.galley(
+            egui::pos2(start_x + dot_r * 2.0 + gap, rect.center().y - g.size().y * 0.5),
+            g,
+            TEXT_WEAK,
+        );
     } else {
         p.text(rect.center(), Align2::CENTER_CENTER, &label, font(12.5), TEXT);
     }
     resp
+}
+
+fn status_dot(ui: &mut Ui, col: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
+    ui.painter().circle_filled(rect.center(), 3.0, col);
 }
 
 fn bridge_status_chip(ui: &mut Ui, status: &BridgeStatus) {
@@ -3010,7 +2933,7 @@ fn update_top_pill(ui: &mut Ui, label: &str, drawer_open: bool) -> egui::Respons
 fn version_transition_chip(ui: &mut Ui, from_ver: &str, to_ver: &str) {
     let mut job = LayoutJob::default();
     let mono = FontId::new(12.0, FontFamily::Monospace);
-    job.append(&format!("v{from_ver} → "), 0.0, egui::TextFormat::simple(mono.clone(), TEXT_WEAK));
+    job.append(&format!("v{from_ver} -> "), 0.0, egui::TextFormat::simple(mono.clone(), TEXT_WEAK));
     job.append(&format!("v{to_ver}"), 0.0, egui::TextFormat::simple(mono, ACCENT));
     let galley = ui.painter().layout_job(job);
     let (rect, _) = ui.allocate_exact_size(vec2(galley.size().x + 12.0, 22.0), Sense::hover());
@@ -3049,38 +2972,6 @@ fn update_link_button(ui: &mut Ui, text: &str) -> egui::Response {
         p.line_segment([egui::pos2(rect.left() + 2.0, y), egui::pos2(rect.right() - 2.0, y)], Stroke::new(1.0, col));
     }
     resp
-}
-
-fn update_progress_bar(ui: &mut Ui, fraction: Option<f32>) {
-    let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 8.0), Sense::hover());
-    let p = ui.painter();
-    let r = CornerRadius::same(4);
-    p.rect_filled(rect, r, BG_SIDE);
-    p.rect_stroke(rect, r, Stroke::new(1.0, BORDER), StrokeKind::Inside);
-    match fraction {
-        Some(f) => {
-            let fill_w = (rect.width() * f.clamp(0.0, 1.0)).max(if f > 0.0 { 6.0 } else { 0.0 });
-            if fill_w > 0.0 {
-                let fill_rect = Rect::from_min_size(rect.min, vec2(fill_w, rect.height()));
-                p.rect_filled(fill_rect, r, ACCENT);
-            }
-        }
-        None => {
-            // Smooth indeterminate pulse while verifying SHA-256 or downloading without Content-Length.
-            let t = ui.ctx().input(|i| i.time) as f32;
-            let bar_w = (rect.width() * 0.28).max(32.0);
-            let travel = (rect.width() - bar_w).max(0.0);
-            let phase = (t * 0.85) % 2.0;
-            let pos = if phase <= 1.0 { phase } else { 2.0 - phase };
-            let fill_rect = Rect::from_min_size(egui::pos2(rect.left() + travel * pos, rect.top()), vec2(bar_w, rect.height()));
-            p.rect_filled(fill_rect, r, ACCENT);
-        }
-    }
-}
-
-fn format_mb(bytes: u64) -> String {
-    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
 }
 
 fn small_button(ui: &mut Ui, text: &str, enabled: bool) -> egui::Response {
@@ -3383,5 +3274,179 @@ mod state_tests {
         assert!(legacy_parsed.on_top);
         assert_eq!(legacy_parsed.addons_dir, None);
         assert!(!legacy_parsed.bridge_banner_dismissed);
+    }
+
+    fn run_setup_frame(
+        ctx: &egui::Context,
+        app: &mut BlitzApp,
+        size: Vec2,
+    ) -> (Option<Rect>, Option<Rect>, Rect) {
+        let mut rects = (None, None, Rect::NOTHING);
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                rects = app.render_frame(ui);
+            });
+            out.textures_delta.clear();
+        }
+        rects
+    }
+
+    fn sample_release_info() -> updater::ReleaseInfo {
+        updater::ReleaseInfo {
+            version: "0.4.2".to_string(),
+            summary: Some("Compact drawer layout fix and bridge status indicator polish.".to_string()),
+            release_url: "https://github.com/Nemreaper/Nem-Blitz-Caller/releases/tag/v0.4.2".to_string(),
+        }
+    }
+
+    #[test]
+    fn bridge_drawer_layout_is_compact_at_960x620() {
+        let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        theme::install(&ctx);
+        app.bridge_drawer_open = true;
+        app.custom_addons_dir = Some(PathBuf::from(r"C:\Program Files (x86)\World of Warcraft\_retail_\Interface\AddOns"));
+
+        let statuses = [
+            (BridgeStatus::NotInstalled, None),
+            (
+                BridgeStatus::Installed { version: "1.0.0".to_string() },
+                Some(BridgeNotice::Installed),
+            ),
+            (
+                BridgeStatus::UpdateAvailable {
+                    installed: "0.9.0".to_string(),
+                    bundled: "1.0.0".to_string(),
+                },
+                None,
+            ),
+        ];
+
+        for (status, notice) in statuses {
+            app.bridge_status = status;
+            app.bridge_notice = notice;
+            let (upd_rect, bridge_rect, content_rect) = run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
+            assert!(upd_rect.is_none());
+            let br = bridge_rect.expect("bridge drawer should render");
+            println!(
+                "[layout] bridge_drawer status={:?}: height={:.1}px, content={:.1}px",
+                app.bridge_status,
+                br.height(),
+                content_rect.height()
+            );
+            assert!(
+                br.height() > 24.0 && br.height() < 150.0,
+                "bridge drawer expanded unexpectedly: height={:.1}",
+                br.height()
+            );
+            assert!(
+                content_rect.height() > 300.0,
+                "setup content area squeezed below bridge drawer: height={:.1}",
+                content_rect.height()
+            );
+        }
+    }
+
+    #[test]
+    fn updater_drawer_layout_is_compact_across_all_states_at_960x620() {
+        let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        theme::install(&ctx);
+        let info = sample_release_info();
+
+        let states: Vec<(&str, UpdaterState)> = vec![
+            ("Available", UpdaterState::Available(info)),
+            (
+                "Error",
+                UpdaterState::Error {
+                    message: updater::MSG_CHECK_FAILED.to_string(),
+                    release_url: updater::GITHUB_RELEASES_URL.to_string(),
+                },
+            ),
+        ];
+
+        for (name, st) in states {
+            app.updater.set_test_state(st, true);
+            let (upd_rect, bridge_rect, content_rect) = run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
+            assert!(bridge_rect.is_none());
+            let ur = upd_rect.unwrap_or_else(|| panic!("updater drawer should render in {name}"));
+            println!(
+                "[layout] update_drawer state={name}: height={:.1}px, content={:.1}px",
+                ur.height(),
+                content_rect.height()
+            );
+            assert!(
+                ur.height() > 24.0 && ur.height() < 150.0,
+                "updater drawer ({name}) expanded unexpectedly: height={:.1}",
+                ur.height()
+            );
+            assert!(
+                content_rect.height() > 300.0,
+                "setup content area squeezed below updater drawer ({name}): height={:.1}",
+                content_rect.height()
+            );
+        }
+    }
+
+    #[test]
+    fn both_drawers_open_simultaneously_stay_compact_at_960x620() {
+        let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        theme::install(&ctx);
+        app.bridge_status = BridgeStatus::Installed { version: "1.0.0".to_string() };
+        app.bridge_drawer_open = true;
+        app.updater.set_test_state(UpdaterState::Available(sample_release_info()), true);
+
+        let (upd_rect, bridge_rect, content_rect) = run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
+        let ur = upd_rect.expect("updater drawer should render");
+        let br = bridge_rect.expect("bridge drawer should render");
+        println!(
+            "[layout] both_open: update_drawer={:.1}px, bridge_drawer={:.1}px, content={:.1}px",
+            ur.height(),
+            br.height(),
+            content_rect.height()
+        );
+
+        assert!(
+            ur.height() > 24.0 && ur.height() < 150.0,
+            "updater drawer height out of bounds: {:.1}",
+            ur.height()
+        );
+        assert!(
+            br.height() > 24.0 && br.height() < 150.0,
+            "bridge drawer height out of bounds: {:.1}",
+            br.height()
+        );
+        assert!(
+            content_rect.height() > 300.0,
+            "setup content area squeezed when both drawers are open: {:.1}",
+            content_rect.height()
+        );
+        assert!(ur.bottom() <= br.top() + 1.0, "drawers overlap vertically");
+        assert!(br.bottom() <= content_rect.top() + 1.0, "bridge drawer overlaps content");
+    }
+
+    #[test]
+    fn ui_and_updater_contain_no_unsupported_symbol_glyphs() {
+        // Forbidden glyphs known to render as missing-glyph tofu boxes on Windows Segoe UI / egui defaults.
+        const FORBIDDEN: &[char] = &['\u{2713}', '\u{2714}', '\u{2717}', '\u{2715}', '\u{2197}', '\u{2192}'];
+        for (name, src) in [("src/ui.rs", include_str!("ui.rs")), ("src/updater.rs", include_str!("updater.rs"))] {
+            let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+            for (idx, line) in prod.lines().enumerate() {
+                let trimmed = line.trim_start();
+                if trimmed.starts_with("//") {
+                    continue;
+                }
+                for &ch in FORBIDDEN {
+                    assert!(
+                        !line.contains(ch),
+                        "{name}:{} contains forbidden UI glyph U+{:04X}: {trimmed}",
+                        idx + 1,
+                        ch as u32
+                    );
+                }
+            }
+        }
     }
 }
