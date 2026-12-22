@@ -1,6 +1,6 @@
 -- Nem: Blitz Bridge (Midnight 12.1.7)
--- Exports map, faction, teammate specs/names, and enemy stealth/knock counts as an NBC1 string
--- for one-keypress Ctrl+C auto-import into Nem: Blitz Caller.
+-- Exports map, faction, teammate specs/names, enemy stealth/knock counts, and enemy spec IDs
+-- as an NBC1 string for one-keypress Ctrl+C auto-import into Nem: Blitz Caller.
 
 local ADDON_NAME = ...
 local PREFIX = "NBC1"
@@ -160,6 +160,7 @@ local function buildExportString(forceMap)
     local myFactionNum = (sideCode == "A") and 1 or 0
 
     local allies = {}
+    local enemyIDs = {}
     local enemyStealth = 0
     local enemyKnocks = 0
     local usedScoreboard = false
@@ -182,6 +183,9 @@ local function buildExportString(forceMap)
                     else
                         if STEALTH_SPECS[specID] then enemyStealth = enemyStealth + 1 end
                         if KNOCK_SPECS[specID] then enemyKnocks = enemyKnocks + 1 end
+                        if #enemyIDs < 8 then
+                            enemyIDs[#enemyIDs + 1] = specID
+                        end
                     end
                 end
             end
@@ -215,7 +219,8 @@ local function buildExportString(forceMap)
     end
 
     local slotsStr = table.concat(allies, ",")
-    local payload = string.format("%s|%s|%s|%s|%d|%d", PREFIX, mapCode, sideCode, slotsStr, enemyStealth, enemyKnocks)
+    local enemyStr = table.concat(enemyIDs, ",")
+    local payload = string.format("%s|%s|%s|%s|%d|%d|%s", PREFIX, mapCode, sideCode, slotsStr, enemyStealth, enemyKnocks, enemyStr)
     return payload, #allies, usedScoreboard
 end
 

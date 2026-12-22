@@ -2,6 +2,25 @@
 
 All notable changes to **Nem: Blitz Caller** are documented in this file.
 
+## [0.7.0] - 2026-12-22
+
+### NemBlitzBridge (v1.0.2)
+- Added a backward-compatible 7th field to `NBC1` exports carrying numeric enemy spec IDs (`empty` = unknown, zero enemy names, Retail 12.x Secret Values safe) while preserving full 6-field compatibility and clearing stale enemy intel on roster changes.
+
+### Strategy Output & Notes Priority Framework
+- Added explicit Notes priority ordering, ~75-byte clause budgets, and a 1-enemy-clause-per-map cap keeping all 9 active Blitz maps across both factions strictly `<= 255` bytes with zero splits and `<= 3` pre-gate opener lines.
+
+### Midnight Season 2 Map & Comp Upgrades
+- **Eye of the Storm:** Updated interim tower capture text for safe opener execution.
+- **Flag Carrier & Comp Scoring:** Updated no-tank Preservation Evoker and Mistweaver FC scoring alongside mobile-DPS and no-offense-heals logic.
+- **Warsong Gulch & Twin Peaks:** Added enemy FC counter callouts.
+- **Tie-Break & Endgame:** Added last-cap and 0-0 endgame reminders.
+- **Arathi Basin & Deepwind Gorge:** Added 4th-node push window guidance.
+- **Deephaul Ravine:** Added crystal vs 2-cart set priority and non-contradictory watcher logic.
+- **Knock & Stealth Clauses:** Added map-specific knock and stealth callouts across Deephaul Ravine, Silvershard Mines, and Temple of Kotmogu.
+- **Battle for Gilneas:** Updated Waterworks arrival timing and priority.
+- **Silvershard Mines:** Updated tank, Lava, and Balance Druid role priority.
+
 ## [0.6.1] - 2026-12-22
 
 ### Build & CI

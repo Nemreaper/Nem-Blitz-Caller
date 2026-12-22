@@ -10,9 +10,9 @@ pub fn plan(side: Side, team: &Team) -> MapPlan {
     let enemy = side.pick("Farm", "ST");
     let thin_heals = known_healers(team).is_some_and(|h| h <= 1);
     let fourth = if thin_heals {
-        "Count their bodies before rotating. Our heals are thin, just hold 3 and skip the 4th."
+        "Count their bodies before rotating. Our heals are thin, so hold 3 while even or ahead and skip the 4th."
     } else {
-        "Count their bodies before rotating. Only push a 4th node if our 3 are safe."
+        "Count their bodies before rotating. When 2 of ours are shielded, push the 4th. It pays over 3x what 3 nodes do."
     };
     let (open, assignments) = build_messages(team, home, home_long, enemy);
     MapPlan {
@@ -122,27 +122,33 @@ fn build_messages(team: &Team, home: &str, home_long: &str, enemy: &str) -> (Cal
     };
     let mut assignments = vec![c("Main", main_text)];
 
-    // Msg 3 (Notes): Healers -> Enemy stealth/knocks -> Grips.
+    // Msg 3 (Notes): Healers -> Enemy counter (1 cap: stealth > knocks) -> Grips.
     let mut notes = Vec::new();
     let h = team.healers();
     match known_healers(team) {
-        Some(0) => notes.push("No healer, don't take 1v1s and pop defensives early, hold nodes in pairs.".to_string()),
+        Some(0) => notes.push(note(
+            NotePriority::Healers,
+            "No healer, don't take 1v1s and pop defensives early, hold nodes in pairs.",
+        )),
         Some(1) => {
             let x = one(team, h[0]);
-            notes.push(format!("{x} stays with the main fight, peel them first and play 3 nodes."));
+            notes.push(note(
+                NotePriority::Healers,
+                format!("{x} stays with the main fight, peel them first and play 3 nodes."),
+            ));
         }
         Some(2) | None => {}
-        Some(k) => notes.push(format!("We've got {k} healers, spread out so every fight has heals.")),
+        Some(k) => notes.push(note(
+            NotePriority::Healers,
+            format!("We've got {k} healers, spread out so every fight has heals."),
+        )),
     }
-    if let Some(es) = enemy_stealth_clause(Map::Ab, team) {
-        notes.push(es);
-    }
-    if let Some(ek) = enemy_knocks_clause(Map::Ab, team) {
-        notes.push(ek);
+    if let Some(ec) = enemy_note_clause(Map::Ab, team) {
+        notes.push(ec);
     }
     let others: Vec<usize> = (0..team.len()).filter(|&i| Some(i) != capper).collect();
     if let Some(g) = grip_clause(team, &others, None, Some("cappers off our nodes")) {
-        notes.push(g);
+        notes.push(note(NotePriority::Support, g));
     }
     if let Some(n_co) = notes_callout(&notes) {
         assignments.push(n_co);

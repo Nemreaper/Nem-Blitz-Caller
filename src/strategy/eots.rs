@@ -15,7 +15,7 @@ pub fn plan(side: Side, team: &Team) -> MapPlan {
     MapPlan {
         pregate: vec![
             open,
-            c("Rule", "All 4 towers are live and cap by standing in them (more bodies = faster, no cast). 3 towers beats any flag race."),
+            c("Rule", "All 4 towers are live. Keep 1 on each home tower, stop anyone trying to cap, and call inc early."),
             c("Flag", "Flag caps pay more for every tower we hold, way more at 4. Only cap at a tower we actually control."),
         ],
         assignments,
@@ -30,9 +30,9 @@ pub fn plan(side: Side, team: &Team) -> MapPlan {
             c("3T - turtle flag", "3 towers - turtle and hold flag"),
             c("Hold flag", "Hold flag till we have 2 towers"),
             c("Cap flag now", "Cap flag now at our tower"),
-            c(side.pick("FRR open - 2", "DR open - 2"), format!("{e1} is open - 2 go stand")),
+            c(side.pick("FRR open - 2", "DR open - 2"), format!("{e1} is open - 2 go take it")),
             c("Knocks - hill", "Knocks at mid - fight on the hill"),
-            c(side.pick("BE open - 2", "MT open - 2"), format!("{e2} is open - 2 go stand")),
+            c(side.pick("BE open - 2", "MT open - 2"), format!("{e2} is open - 2 go take it")),
         ],
     }
 }
@@ -65,12 +65,12 @@ fn build_messages(team: &Team, t1: &str, t2: &str, home: &str, enemy: &str) -> (
     };
     let open_text = match holders.as_slice() {
         [a, b] => format!(
-            "{} holds {t1}, {} holds {t2} (stand inside and call inc early). {fc_who} grabs flag at mid, cap only once we hold 2 towers.",
+            "{} holds {t1}, {} holds {t2} (guard it and call inc early). {fc_who} grabs flag at mid, cap only once we hold 2 towers.",
             one(team, *a),
             one(team, *b)
         ),
         [a] if full => format!(
-            "{} holds {t1} (stand inside and call inc early). {fc_who} grabs flag at mid, cap only once we hold 2 towers.",
+            "{} holds {t1} (guard it and call inc early). {fc_who} grabs flag at mid, cap only once we hold 2 towers.",
             one(team, *a)
         ),
         [a] => format!(
@@ -114,27 +114,33 @@ fn build_messages(team: &Team, t1: &str, t2: &str, home: &str, enemy: &str) -> (
     };
     let mut assignments = vec![c("Main", main_text)];
 
-    // Msg 3 (Notes): Healers -> Enemy knocks/stealth -> Grips.
+    // Msg 3 (Notes): Healers -> Enemy counter (1 cap: knocks > stealth) -> Grips.
     let mut notes = Vec::new();
     let h = team.healers();
     match known_healers(team) {
-        Some(0) => notes.push("No healer, pop defensives early and fight only on tower hills.".to_string()),
+        Some(0) => notes.push(note(
+            NotePriority::Healers,
+            "No healer, pop defensives early and fight only on tower hills.",
+        )),
         Some(1) => {
             let x = one(team, h[0]);
-            notes.push(format!("{x} stays mid away from edges, peel them first."));
+            notes.push(note(
+                NotePriority::Healers,
+                format!("{x} stays mid away from edges, peel them first."),
+            ));
         }
         Some(2) | None => {}
-        Some(k) => notes.push(format!("All {k} healers play mid, spread out so one knock doesn't hit everyone.")),
+        Some(k) => notes.push(note(
+            NotePriority::Healers,
+            format!("All {k} healers play mid, spread out so one knock doesn't hit everyone."),
+        )),
     }
-    if let Some(ek) = enemy_knocks_clause(Map::Eots, team) {
-        notes.push(ek);
-    }
-    if let Some(es) = enemy_stealth_clause(Map::Eots, team) {
-        notes.push(es);
+    if let Some(ec) = enemy_note_clause(Map::Eots, team) {
+        notes.push(ec);
     }
     // Grips come from the mid group, not the tower holders.
     if let Some(g) = grip_clause(team, &rest, Some("our FC"), Some("EFC onto our side")) {
-        notes.push(g);
+        notes.push(note(NotePriority::Support, g));
     }
     if let Some(n_co) = notes_callout(&notes) {
         assignments.push(n_co);

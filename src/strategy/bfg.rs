@@ -19,7 +19,7 @@ pub fn plan(side: Side, team: &Team) -> MapPlan {
         mid: vec![
             c("Hold", "Once WW is ours, 2 sit each base and the rest float. If WW drops, regroup and retake fast or we lose."),
             c("Count", format!("If fewer than 7 are at WW, someone's heading to {home_short}. Watch for stealth rune ninjas on home.")),
-            c("Routes", "Both sides hit WW about the same time now and the old water jump routes are gone, so mount straight in."),
+            c("Routes", "Mount straight to WW and stay together. If they get there first, spin the flag until all 7 arrive."),
         ],
         quick: vec![
             c(side.pick("Inc LH - 1 stlth", "Inc Mines - 1 stlth"), format!("Inc {home_short} - 1 stealth")),
@@ -86,24 +86,33 @@ fn build_messages(team: &Team, home: &str, home_short: &str, enemy: &str) -> (Ca
     };
     let mut assignments = vec![c("Main", main_text)];
 
-    // Msg 3 (Notes): Healers -> Enemy stealth -> Grips.
+    // Msg 3 (Notes): Healers -> Enemy counter (1 cap) -> Grips.
     let mut notes = Vec::new();
     let h = team.healers();
     match known_healers(team) {
-        Some(0) => notes.push("No healer, fight WW as one pack and pop defensives early.".to_string()),
+        Some(0) => notes.push(note(
+            NotePriority::Healers,
+            "No healer, fight WW as one pack and pop defensives early.",
+        )),
         Some(1) => {
             let x = one(team, h[0]);
-            notes.push(format!("{x} stays back at WW, peel them first and don't chase kills away."));
+            notes.push(note(
+                NotePriority::Healers,
+                format!("{x} stays back at WW, peel them first and don't chase kills away."),
+            ));
         }
         Some(2) | None => {}
-        Some(k) => notes.push(format!("All {k} healers start WW, then 1 floats to whichever base gets hit.")),
+        Some(k) => notes.push(note(
+            NotePriority::Healers,
+            format!("All {k} healers start WW, then 1 floats to whichever base gets hit."),
+        )),
     }
-    if let Some(es) = enemy_stealth_clause(Map::Bfg, team) {
-        notes.push(es);
+    if let Some(ec) = enemy_note_clause(Map::Bfg, team) {
+        notes.push(ec);
     }
     let others: Vec<usize> = (0..team.len()).filter(|&i| Some(i) != sitter).collect();
     if let Some(g) = grip_clause(team, &others, None, Some("cappers off our bases")) {
-        notes.push(g);
+        notes.push(note(NotePriority::Support, g));
     }
     if let Some(n_co) = notes_callout(&notes) {
         assignments.push(n_co);

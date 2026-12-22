@@ -18,6 +18,7 @@ pub fn plan(_side: Side, team: &Team) -> MapPlan {
             open,
             c("Rule", "First to 3 caps (12m max), can only cap when our flag is home. With both flags up, carriers stack debuff every 15s and slow at 5 stacks."),
             c("Carrier", "Tank match means tank carries with no buff. No tank means non-tank FC gets the Empowered Carrier buff (extra HP, speed, stun DR)."),
+            c("Tiebreak", "Tied on time means the last team to cap wins. 0-0 is a loss for both."),
         ],
         assignments,
         mid: vec![
@@ -33,6 +34,10 @@ pub fn plan(_side: Side, team: &Team) -> MapPlan {
             c("Peel our FC", "Our FC low - peel now"),
             c("Cap flag now", "Our flag is home - cap now"),
             c("Pre-stand cap", "Pre-stand our cap, FC coming"),
+            c("Mobile EFC", "Mobile EFC - group up, no solo chase"),
+            c("Tied - we win", "Tied, last cap wins - protect FC"),
+            c("Tied - need cap", "Tied, they capped last - go now"),
+            c("2m ahead - peel", "Under 2 min and ahead - all peel FC"),
         ],
     }
 }

@@ -28,12 +28,43 @@ pub fn plan(_side: Side, team: &Team) -> MapPlan {
     }
 }
 
+/// Rot, cleave, and slow caster specs that belong in the main 5v5 Lava fight rather than
+/// being pulled to the mid off-cart by `knock_key`.
+fn is_lava_rot_cleave(s: &Spec) -> bool {
+    matches!(
+        s.wow_spec_id,
+        251  // Frost DK
+        | 252 // Unholy DK
+        | 258 // Shadow Priest
+        | 262 // Ele Shaman
+        | 265 // Aff Lock
+        | 266 // Demo Lock
+        | 267 // Destro Lock
+        | 1467 // Dev Evoker
+        | 72  // Fury Warrior
+        | 63  // Fire Mage
+    )
+}
+
+/// Off-cart mid DPS priority: mobile peelers/duelists go mid, Lava rot/cleave specs stay
+/// on Lava unless needed, and Balance Druid stays on Lava whenever any alternate DPS exists.
+fn mid_dps_key(s: &Spec) -> i32 {
+    let lava_penalty = if s.wow_spec_id == 102 {
+        -100 // Balance Druid is premier Lava DPS; never pull off Lava if another DPS exists
+    } else if is_lava_rot_cleave(s) {
+        -25
+    } else {
+        0
+    };
+    knock_key(s) + n(s.mobility) * 2 + lava_penalty
+}
+
 fn build_messages(team: &Team) -> (Callout, Vec<Callout>) {
     if team.is_empty() {
         return (
             c(
                 "Open",
-                "Main group to Lava (tank, 1 heal, 3 DPS), 2 DPS and 1 heal to mid, nobody top. Win Lava every time, mid when we can.",
+                "Main group goes Lava (1 heal, 4 DPS), tank with 1 DPS and 1 heal go mid (2 DPS if no tank), nobody top.",
             ),
             Vec::new(),
         );
@@ -44,33 +75,42 @@ fn build_messages(team: &Team) -> (Callout, Vec<Callout>) {
     let h = team.healers();
     let full = team.len() == MAX_TEAM;
 
-    // Mid: the most mobile healer plus 2 DPS who can peel. With one healer,
-    // the healer stays with the main Lava fight instead.
+    // Pick tank first and send the tank to mid (tank + 1 DPS + 1 mobile healer);
+    // without a tank, send 2 mobile DPS + 1 mobile healer to mid and anchor Lava.
+    let tank = p.take(is_tank, fc_key);
     let mut mid = Vec::new();
     if h.len() >= 2 {
         mid.extend(p.take(is_healer, |s| n(s.mobility) * 3 + n(s.knock)));
     }
-    let mid_dps = p.take_n_sure(2, dps, |s| knock_key(s) + n(s.mobility) * 2);
+    if let Some(t) = tank {
+        mid.push(t);
+    }
+    let want_mid_dps = if tank.is_some() { 1 } else { 2 };
+    let mid_dps = p.take_n_sure(want_mid_dps, dps, mid_dps_key);
     mid.extend(mid_dps.iter().copied());
 
-    let tank = p.take(is_tank, fc_key);
     let anchor_key = |s: &Spec| n(s.duel) * 3 + n(s.sitter) * 2 - n(s.stealth);
-    let anchor = tank.or_else(|| if full { p.peek(dps, anchor_key) } else { None });
-    let anchor_note = match (tank, anchor) {
-        (Some(t), _) => format!(" ({} anchor circle)", one(team, t)),
-        (None, Some(a)) => format!(" (no tank, {} anchor circle)", one(team, a)),
-        _ => String::new(),
+    let anchor = if tank.is_none() && full { p.peek(dps, anchor_key) } else { None };
+    let anchor_note = match anchor {
+        Some(a) => format!(" (no tank, {} anchor circle)", one(team, a)),
+        None => String::new(),
     };
     let ranged_note = if sm.lean() == Lean::Ranged { ", ranged stay inside the edge" } else { "" };
     let open = c("Open", format!("Main group takes Lava{anchor_note}{ranged_note}. Nobody top."));
 
-    let more = 2usize.saturating_sub(mid_dps.len()).min(MAX_TEAM - team.len());
+    let more = want_mid_dps.saturating_sub(mid_dps.len()).min(MAX_TEAM - team.len());
     let main_text = if !mid.is_empty() || more > 0 {
         let switch = mid
             .iter()
             .copied()
-            .filter(|&i| !is_healer(team.spec(i)))
-            .max_by_key(|&i| (n(team.spec(i).stealth) + n(team.spec(i).mobility), std::cmp::Reverse(i)));
+            .filter(|&i| dps(team.spec(i)))
+            .max_by_key(|&i| (n(team.spec(i).stealth) + n(team.spec(i).mobility), std::cmp::Reverse(i)))
+            .or_else(|| {
+                mid.iter()
+                    .copied()
+                    .filter(|&i| !is_healer(team.spec(i)))
+                    .max_by_key(|&i| (n(team.spec(i).stealth) + n(team.spec(i).mobility), std::cmp::Reverse(i)))
+            });
         let switch_tail = match switch {
             Some(s) => format!(" {} flips switches toward us.", one(team, s)),
             None => String::new(),
@@ -90,28 +130,40 @@ fn build_messages(team: &Team) -> (Callout, Vec<Callout>) {
     };
     let mut assignments = vec![c("Main", main_text)];
 
-    // Msg 3 (Notes): Healers -> Enemy knocks -> Knocks -> Grips.
+    // Msg 3 (Notes): Healers -> Enemy counter (1 cap: knocks > stealth) -> Knocks -> Grips.
     let mut notes = Vec::new();
     match known_healers(team) {
-        Some(0) => notes.push("No healer, stay in the circle, pop defensives early, never fight in tunnels.".to_string()),
+        Some(0) => notes.push(note(
+            NotePriority::Healers,
+            "No healer, stay in the circle, pop defensives early, never fight in tunnels.",
+        )),
         Some(1) => {
             let x = one(team, h[0]);
-            notes.push(format!("{x} stays Lava, peel them first. Mid pair play safe and call for help."));
+            notes.push(note(
+                NotePriority::Healers,
+                format!("{x} stays Lava, peel them first. Mid pair play safe and call for help."),
+            ));
         }
         Some(2) | None => {}
-        Some(k) => notes.push(format!("Split our {k} healers between Lava and mid, don't stack on one cart.")),
+        Some(k) => notes.push(note(
+            NotePriority::Healers,
+            format!("Split our {k} healers between Lava and mid, don't stack on one cart."),
+        )),
     }
-    if let Some(ek) = enemy_knocks_clause(Map::Ssm, team) {
-        notes.push(ek);
+    if let Some(ec) = enemy_note_clause(Map::Ssm, team) {
+        notes.push(ec);
     }
     let all: Vec<usize> = (0..team.len()).collect();
     let k = knockers(team, &all);
     if !k.is_empty() {
         let kv = if k.len() == 1 { "knocks" } else { "knock" };
-        notes.push(format!("{} {kv} them out of the circle before fears.", cap_first(&group(team, &k))));
+        notes.push(note(
+            NotePriority::MapUtility,
+            format!("{} {kv} them out of the circle before fears.", cap_first(&group(team, &k))),
+        ));
     }
     if let Some(g) = grip_clause(team, &all, None, Some("them out of our circle")) {
-        notes.push(g);
+        notes.push(note(NotePriority::Support, g));
     }
     if let Some(n_co) = notes_callout(&notes) {
         assignments.push(n_co);

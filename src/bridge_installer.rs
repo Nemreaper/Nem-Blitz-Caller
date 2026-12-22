@@ -239,8 +239,8 @@ mod tests {
         assert!(EMBEDDED_TOC.contains("NemBlitzBridge.lua"));
         assert!(EMBEDDED_LUA.contains(r#"local PREFIX = "NBC1""#));
         let ver = parse_toc_version(EMBEDDED_TOC).expect("bundled .toc must declare ## Version:");
-        assert_eq!(ver, "1.0.1");
-        assert_eq!(bundled_version(), "1.0.1");
+        assert_eq!(ver, "1.0.2");
+        assert_eq!(bundled_version(), "1.0.2");
     }
 
     #[test]
@@ -274,12 +274,12 @@ mod tests {
         }
 
         // 3. Older .toc -> UpdateAvailable, and re-running install_to updates atomically
-        let old_toc = EMBEDDED_TOC.replace(&bundled_version(), "1.0.0");
+        let old_toc = EMBEDDED_TOC.replace(&bundled_version(), "1.0.1");
         fs::write(addon_dir.join(TOC_FILE_NAME), old_toc).unwrap();
         assert_eq!(
             detect_status(&addons),
             BridgeStatus::UpdateAvailable {
-                installed: "1.0.0".to_string(),
+                installed: "1.0.1".to_string(),
                 bundled: bundled_version(),
             }
         );
@@ -333,8 +333,8 @@ mod tests {
         let addon_dir = addons.join(ADDON_DIR_NAME);
         fs::create_dir_all(&addon_dir).unwrap();
 
-        let old_toc = EMBEDDED_TOC.replace(&bundled_version(), "1.0.0");
-        let old_lua = "-- old 1.0.0 NemBlitzBridge lua\n";
+        let old_toc = EMBEDDED_TOC.replace(&bundled_version(), "1.0.1");
+        let old_lua = "-- old 1.0.1 NemBlitzBridge lua\n";
         let toc_path = addon_dir.join(TOC_FILE_NAME);
         let lua_path = addon_dir.join(LUA_FILE_NAME);
         fs::write(&toc_path, &old_toc).unwrap();
@@ -343,7 +343,7 @@ mod tests {
         assert_eq!(
             detect_status(&addons),
             BridgeStatus::UpdateAvailable {
-                installed: "1.0.0".to_string(),
+                installed: "1.0.1".to_string(),
                 bundled: bundled_version(),
             }
         );
@@ -365,12 +365,12 @@ mod tests {
         assert_eq!(fs::read_to_string(&toc_path).unwrap(), old_toc);
         assert_eq!(
             parse_toc_version(&fs::read_to_string(&toc_path).unwrap()),
-            Some("1.0.0".to_string())
+            Some("1.0.1".to_string())
         );
         assert_eq!(
             detect_status(&addons),
             BridgeStatus::UpdateAvailable {
-                installed: "1.0.0".to_string(),
+                installed: "1.0.1".to_string(),
                 bundled: bundled_version(),
             }
         );
@@ -383,13 +383,13 @@ mod tests {
         assert_eq!(fs::read_to_string(&lua_path).unwrap(), old_lua);
 
         let ver = install_to(&addons).expect("retry after dropping lock should succeed");
-        assert_eq!(ver, "1.0.1");
+        assert_eq!(ver, "1.0.2");
         assert_eq!(fs::read_to_string(&toc_path).unwrap(), EMBEDDED_TOC);
         assert_eq!(fs::read_to_string(&lua_path).unwrap(), EMBEDDED_LUA);
         assert_eq!(
             detect_status(&addons),
             BridgeStatus::Installed {
-                version: "1.0.1".to_string(),
+                version: "1.0.2".to_string(),
             }
         );
         for entry in fs::read_dir(&addon_dir).unwrap() {
@@ -407,7 +407,7 @@ mod tests {
         fs::create_dir_all(&addon_dir).unwrap();
 
         fs::write(addon_dir.join(TOC_FILE_NAME), EMBEDDED_TOC).unwrap();
-        fs::write(addon_dir.join(LUA_FILE_NAME), "-- stale 1.0.1 NemBlitzBridge lua\n").unwrap();
+        fs::write(addon_dir.join(LUA_FILE_NAME), "-- stale 1.0.2 NemBlitzBridge lua\n").unwrap();
 
         assert_eq!(
             detect_status(&addons),
@@ -429,7 +429,7 @@ mod tests {
         let addon_dir = addons.join(ADDON_DIR_NAME);
         fs::create_dir_all(&addon_dir).unwrap();
 
-        let stale_lua = "-- stale locked 1.0.1 NemBlitzBridge lua\n";
+        let stale_lua = "-- stale locked 1.0.2 NemBlitzBridge lua\n";
         let toc_path = addon_dir.join(TOC_FILE_NAME);
         let lua_path = addon_dir.join(LUA_FILE_NAME);
         fs::write(&toc_path, EMBEDDED_TOC).unwrap();
@@ -438,8 +438,8 @@ mod tests {
         assert_eq!(
             detect_status(&addons),
             BridgeStatus::UpdateAvailable {
-                installed: "1.0.1".to_string(),
-                bundled: "1.0.1".to_string(),
+                installed: "1.0.2".to_string(),
+                bundled: "1.0.2".to_string(),
             }
         );
 
@@ -459,8 +459,8 @@ mod tests {
         assert_eq!(
             detect_status(&addons),
             BridgeStatus::UpdateAvailable {
-                installed: "1.0.1".to_string(),
-                bundled: "1.0.1".to_string(),
+                installed: "1.0.2".to_string(),
+                bundled: "1.0.2".to_string(),
             }
         );
         for entry in fs::read_dir(&addon_dir).unwrap() {
@@ -472,13 +472,13 @@ mod tests {
         assert_eq!(fs::read_to_string(&lua_path).unwrap(), stale_lua);
 
         let ver = install_to(&addons).expect("retry after dropping lock should succeed");
-        assert_eq!(ver, "1.0.1");
+        assert_eq!(ver, "1.0.2");
         assert_eq!(fs::read_to_string(&toc_path).unwrap(), EMBEDDED_TOC);
         assert_eq!(fs::read_to_string(&lua_path).unwrap(), EMBEDDED_LUA);
         assert_eq!(
             detect_status(&addons),
             BridgeStatus::Installed {
-                version: "1.0.1".to_string(),
+                version: "1.0.2".to_string(),
             }
         );
         for entry in fs::read_dir(&addon_dir).unwrap() {

@@ -660,9 +660,19 @@ impl BlitzApp {
         self.status_notice = Some((msg, is_error, now));
     }
 
-    fn apply_bridge_import(&mut self, imp: bridge::BridgeImport, raw: &str) {
+    fn apply_bridge_import(&mut self, mut imp: bridge::BridgeImport, raw: &str) {
         self.push_undo_labeled("bridge import", true, false);
         let same_context = self.map == imp.map && self.side == imp.side;
+        if same_context
+            && self.team.same_roster(&imp.team)
+            && imp.team.enemy_specs.is_empty()
+            && imp.team.enemy_stealth == 0
+            && imp.team.enemy_knocks == 0
+        {
+            imp.team.enemy_specs = self.team.enemy_specs.clone();
+            imp.team.enemy_stealth = self.team.enemy_stealth;
+            imp.team.enemy_knocks = self.team.enemy_knocks;
+        }
         let imported_count = imp.team.len();
         let skipped = imp.skipped;
         self.map = imp.map;
@@ -4369,6 +4379,48 @@ mod state_tests {
         assert!(app.try_import_text("NBC1|AB|A|104:Tank,105:Heals|0|0"));
         app.rebuild_if_dirty();
         assert!(app.copied.iter().all(|&c| !c));
+    }
+
+    #[test]
+    fn same_map_side_empty_enemy_import_preserves_only_for_identical_roster() {
+        let (ctx, mut app, clip) = test_app_with_clip(Map::Wsg, Side::Alliance);
+        app.auto_watch = true;
+        app.persist_prefs = true;
+
+        let match_a = "NBC1|WSG|A|105:Malfurion,256:Anduin,64:Jaina|2|1|1468,261,103";
+        assert!(app.try_import_text(match_a));
+        assert_eq!(app.team.enemy_stealth, 2);
+        assert_eq!(app.team.enemy_knocks, 1);
+        assert_eq!(app.team.enemy_specs.len(), 3);
+
+        // Identical ally roster re-imported on the same map & side with empty enemy fields preserves intel.
+        let same_roster_empty = "NBC1|WSG|A|64:Jaina,105:Malfurion,256:Anduin|0|0|";
+        assert!(app.try_import_text(same_roster_empty));
+        assert_eq!(app.team.enemy_stealth, 2);
+        assert_eq!(app.team.enemy_knocks, 1);
+        assert_eq!(app.team.enemy_specs.len(), 3);
+
+        // Different ally roster B on the SAME map & side with empty 7th field must CLEAR stale intel.
+        let match_b_empty_7th = "NBC1|WSG|A|105:Tyrande,256:Velen,71:Varian|0|0|";
+        assert!(app.try_import_text(match_b_empty_7th));
+        assert_eq!(app.team.len(), 3);
+        assert_eq!(app.team.enemy_stealth, 0);
+        assert_eq!(app.team.enemy_knocks, 0);
+        assert!(app.team.enemy_specs.is_empty());
+
+        // Re-populate intel, then test auto-watch import of a different roster with legacy 6-field string.
+        assert!(app.try_import_text(match_a));
+        assert_eq!(app.team.enemy_specs.len(), 3);
+        {
+            let mut st = clip.borrow_mut();
+            st.seq = Some(91);
+            st.text = Some("NBC1|WSG|A|105:Malfurion,256:Anduin,64:Jaina,71:Varian|0|0".to_string());
+        }
+        app.poll_auto_watch(&ctx, Instant::now());
+        assert_eq!(app.team.len(), 4);
+        assert_eq!(app.team.enemy_stealth, 0);
+        assert_eq!(app.team.enemy_knocks, 0);
+        assert!(app.team.enemy_specs.is_empty());
     }
 
     #[test]

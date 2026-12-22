@@ -11,6 +11,8 @@ pub struct Team {
     names: Vec<Option<String>>,
     pub enemy_stealth: u8,
     pub enemy_knocks: u8,
+    /// Optional numeric enemy spec ids (0..40) from the 7th NBC1 field. Empty means unknown.
+    pub enemy_specs: Vec<u8>,
 }
 
 impl Team {
@@ -22,7 +24,7 @@ impl Team {
     pub fn from_ids(ids: &[u8]) -> Self {
         let taken: Vec<u8> = ids.iter().copied().take(MAX_TEAM).collect();
         let names = vec![None; taken.len()];
-        Self { ids: taken, names, enemy_stealth: 0, enemy_knocks: 0 }
+        Self { ids: taken, names, enemy_stealth: 0, enemy_knocks: 0, enemy_specs: Vec::new() }
     }
 
     pub fn add(&mut self, id: u8) -> bool {
@@ -72,6 +74,7 @@ impl Team {
         self.names.clear();
         self.enemy_stealth = 0;
         self.enemy_knocks = 0;
+        self.enemy_specs.clear();
     }
 
     pub fn len(&self) -> usize {
@@ -84,6 +87,19 @@ impl Team {
 
     pub fn ids(&self) -> &[u8] {
         &self.ids
+    }
+
+    /// True when both teams contain the exact same ally specs and player names,
+    /// ignoring slot order and enemy intel.
+    pub fn same_roster(&self, other: &Self) -> bool {
+        if self.ids.len() != other.ids.len() {
+            return false;
+        }
+        let mut a: Vec<(u8, Option<&str>)> = (0..self.len()).map(|i| (self.ids[i], self.name(i))).collect();
+        let mut b: Vec<(u8, Option<&str>)> = (0..other.len()).map(|i| (other.ids[i], other.name(i))).collect();
+        a.sort_unstable();
+        b.sort_unstable();
+        a == b
     }
 
     pub fn spec(&self, slot: usize) -> &'static Spec {

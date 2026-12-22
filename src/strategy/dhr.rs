@@ -16,11 +16,13 @@ pub fn plan(_side: Side, team: &Team) -> MapPlan {
         ],
         assignments,
         mid: vec![
+            c("Values", "1 cart gives 4 a tick and both give 9. Cart cap is 100, crystal is 200, so hold both carts."),
             c("Carts", "Holding both carts beats crystal-only play. Keep at least 1 cart ours, a neutral cart gives nothing, and don't send all 8 mid."),
             c("Rails", "Keep an eye on crystal spawn for stealth grabs. Overhead carts are fast, just watch out for campers at the exits."),
         ],
         quick: vec![
             c("Crystal - go mid", "Crystal up - collapse mid"),
+            c("Crystal - win cart", "Have crystal - win this cart, then run"),
             c("Cap near point", "Carrier take the near cap"),
             c("Their cart free", "Their cart is free - 2 go"),
             c("Our cart neutral", "Our cart is neutral - 2 go"),
@@ -84,40 +86,74 @@ fn build_messages(team: &Team) -> (Callout, Vec<Callout>) {
         Some(_) if full => "No fast carrier, so whoever grabs crystal walks to the nearer cap with the group.".to_string(),
         _ => "Fastest player carries crystal to the safer cap.".to_string(),
     };
-    let flip_tail = if heavy_melee {
-        " After mid is won, everyone push carts.".to_string()
+    // Crystal watcher after mid: prefer the tank, then a stealth DPS; on a full team
+    // (including when the tank was picked as crystal carrier or no stealth is present),
+    // pick the most durable remaining non-healer so a watcher is never omitted.
+    let watcher = p
+        .take(is_tank, fc_key)
+        .or_else(|| p.take_sure(|s| dps(s) && is_stealth(s), sitter_key))
+        .or_else(|| {
+            if full {
+                p.take(dps, sitter_key).or_else(|| p.take(non_healer, sitter_key))
+            } else {
+                None
+            }
+        });
+    let main_tail = if heavy_melee {
+        match watcher {
+            Some(w) if is_tank(team.spec(w)) => {
+                format!(" {} stays mid to watch crystal, rest push carts after mid.", one(team, w))
+            }
+            Some(w) => format!(" {} watches crystal after mid, rest push carts.", one(team, w)),
+            None => " After mid is won, everyone push carts.".to_string(),
+        }
     } else {
         let flip = p.take_n_sure(2, |s| !is_healer(s), |s| n(s.duel) + n(s.stealth) * 2 + n(s.mobility));
         let flip_more = more(flip.len(), 2, unknown - cart_more);
-        match (flip.len(), flip_more) {
+        let flip_tail = match (flip.len(), flip_more) {
             (0, 0) => String::new(),
             (0, m) => format!(" Once mid is won, {m} of us go flip their cart."),
             (1, 0) => format!(" Once mid is won, {} goes flip their cart.", group(team, &flip)),
             (_, 0) => format!(" Once mid is won, {} go flip their cart.", group(team, &flip)),
             (_, m) => format!(" Once mid is won, {} and {m} more go flip their cart.", group(team, &flip)),
-        }
+        };
+        let watch_tail = match watcher {
+            Some(w) if is_tank(team.spec(w)) => format!(" {} stays mid to watch crystal.", one(team, w)),
+            Some(w) => format!(" {} watches crystal after mid.", one(team, w)),
+            None => String::new(),
+        };
+        format!("{flip_tail}{watch_tail}")
     };
-    let mut assignments = vec![c("Main", format!("{crystal_lead}{flip_tail}"))];
+    let mut assignments = vec![c("Main", format!("{crystal_lead}{main_tail}"))];
 
-    // Msg 3 (Notes): Healers -> Enemy stealth -> Grips.
+    // Msg 3 (Notes): Healers -> Enemy counter (1 cap: stealth > knocks) -> Grips.
     let mut notes = Vec::new();
     let h = team.healers();
     match known_healers(team) {
-        Some(0) => notes.push("No healer, pop defensives early and escort crystal as one group.".to_string()),
+        Some(0) => notes.push(note(
+            NotePriority::Healers,
+            "No healer, pop defensives early and escort crystal as one group.",
+        )),
         Some(1) => {
             let x = one(team, h[0]);
-            notes.push(format!("{x} stays mid on crystal, peel them first. Cart pair play safe."));
+            notes.push(note(
+                NotePriority::Healers,
+                format!("{x} stays mid on crystal, peel them first. Cart pair play safe."),
+            ));
         }
         Some(2) | None => {}
-        Some(k) => notes.push(format!("All {k} healers start mid, then 1 joins the pair on their cart.")),
+        Some(k) => notes.push(note(
+            NotePriority::Healers,
+            format!("All {k} healers start mid, then 1 joins the pair on their cart."),
+        )),
     }
-    if let Some(es) = enemy_stealth_clause(Map::Dhr, team) {
-        notes.push(es);
+    if let Some(ec) = enemy_note_clause(Map::Dhr, team) {
+        notes.push(ec);
     }
     // Grips come from the mid fight, not the pair holding our cart.
     let gripping: Vec<usize> = mid.iter().copied().filter(|&i| Some(i) != carrier).collect();
     if let Some(g) = grip_clause(team, &gripping, Some("our carrier"), Some("their carrier into us")) {
-        notes.push(g);
+        notes.push(note(NotePriority::Support, g));
     }
     if let Some(n_co) = notes_callout(&notes) {
         assignments.push(n_co);

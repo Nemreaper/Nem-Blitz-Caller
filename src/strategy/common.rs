@@ -12,6 +12,39 @@ use crate::specs::{Class, Role, Spec};
 /// Maximum body length for a single chat line with a 4-byte prefix (`/bg ` or `/ra `).
 pub const LINE_BUDGET: usize = CHAT_LIMIT - 4;
 
+/// Target maximum byte length for any single enemy counter clause in `Notes`.
+#[cfg(test)]
+pub const ENEMY_CLAUSE_BUDGET: usize = 75;
+
+/// T3 enemy mobile or tank flag carriers (Pres Evoker, MW Monk, Guardian, Prot Warrior, Brew, Veng DH).
+pub const ENEMY_MOBILE_FC_WOW_IDS: [u16; 6] = [1468, 270, 104, 73, 268, 581];
+
+/// Explicit priority order for Msg 3 (`Notes`) clauses so high-value tactical warnings
+/// never get displaced by lower-priority utility notes under the 251-byte budget.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum NotePriority {
+    /// Highest-priority enemy matchup warning (e.g. T3 slippery enemy FC on WSG/TP).
+    EnemyMatchup = 0,
+    /// Healer count / offense-has-no-heals survival guidance.
+    Healers = 1,
+    /// Single highest-priority enemy counter clause per map (1-enemy-clause cap).
+    EnemyCounter = 2,
+    /// Map-specific class utility (Warlock gate, Paladin BoP, DH Spectral Sight, friendly knocks).
+    MapUtility = 3,
+    /// Grips and slow-player travel notes.
+    Support = 4,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteClause {
+    pub priority: NotePriority,
+    pub text: String,
+}
+
+pub fn note(priority: NotePriority, text: impl Into<String>) -> NoteClause {
+    NoteClause { priority, text: text.into() }
+}
+
 pub fn is_healer(s: &Spec) -> bool {
     s.role == Role::Healer
 }
@@ -52,6 +85,18 @@ pub fn sitter_key(s: &Spec) -> i32 {
 pub fn fc_key(s: &Spec) -> i32 {
     let rogue = if s.class == Class::Rogue { 3 } else { 0 };
     n(s.fc) * 6 + n(s.mobility) + n(s.orb) + n(s.sitter) - rogue
+}
+/// No-tank flag carrier key: preserves `fc_key` ordering and breaks the 18-point tie as
+/// Mistweaver > DPS (Balance, Windwalker) > Resto Druid.
+pub fn no_tank_fc_key(s: &Spec) -> i32 {
+    let tie = if s.wow_spec_id == 270 {
+        2
+    } else if s.role != Role::Healer {
+        1
+    } else {
+        0
+    };
+    fc_key(s) * 4 + tie
 }
 /// Fast, durable runner for the EOTS flag or the DHR crystal. Mobility leads and
 /// durability only breaks ties (it tops out at 12, under one mobility step), so
@@ -137,11 +182,14 @@ pub fn knockers(team: &Team, slots: &[usize]) -> Vec<usize> {
 
 /// Packs priority-ordered note clauses into a single `Notes` callout (Msg 3)
 /// capped at `LINE_BUDGET` (251 bytes) so it never splits into a 4th chat line.
-/// Drops trailing lower-priority clauses if appending would exceed the budget.
-pub fn notes_callout(clauses: &[String]) -> Option<Callout> {
+/// Stably sorts by `NotePriority` first and skips any oversized clause instead of
+/// breaking so shorter subsequent clauses are not silently lost.
+pub fn notes_callout(clauses: &[NoteClause]) -> Option<Callout> {
+    let mut ordered: Vec<&NoteClause> = clauses.iter().collect();
+    ordered.sort_by_key(|cl| cl.priority);
     let mut out = String::new();
-    for raw in clauses {
-        let clause = raw.trim();
+    for item in ordered {
+        let clause = item.text.trim();
         if clause.is_empty() {
             continue;
         }
@@ -152,11 +200,24 @@ pub fn notes_callout(clauses: &[String]) -> Option<Callout> {
         } else if out.len() + 1 + clause.len() <= LINE_BUDGET {
             out.push(' ');
             out.push_str(clause);
-        } else {
-            break;
         }
     }
     (!out.is_empty()).then(|| c("Notes", out))
+}
+
+/// True when the 7th NBC1 field (`enemy_specs`) contains a T3 mobile or tank flag carrier.
+pub fn has_enemy_mobile_fc(team: &Team) -> bool {
+    team.enemy_specs
+        .iter()
+        .any(|&id| ENEMY_MOBILE_FC_WOW_IDS.contains(&crate::specs::spec(id).wow_spec_id))
+}
+
+/// T3 enemy mobile/tank FC counter clause for WSG and TP when `enemy_specs` is present.
+pub fn enemy_fc_clause(map: Map, team: &Team) -> Option<String> {
+    if team.is_empty() || !matches!(map, Map::Wsg | Map::Tp) || !has_enemy_mobile_fc(team) {
+        return None;
+    }
+    Some("Their FC is slippery, stick together, stack slows and burst at 5 stacks.".to_string())
 }
 
 /// Enemy stealth warning clause for Msg 3 (`Notes`) when `enemy_stealth >= 2`.
@@ -169,11 +230,18 @@ pub fn enemy_stealth_clause(map: Map, team: &Team) -> Option<String> {
             "They've got {} stealth, keep eyes on crystal and our cart.",
             team.enemy_stealth
         )),
-        Map::Ab | Map::Bfg | Map::Dwg | Map::Eots | Map::Tp | Map::Wsg => Some(format!(
-            "They've got {} stealth, sitters stand off the flag and call inc early.",
+        Map::Ssm => Some(format!(
+            "They've got {} stealth, watch the third cart and our healer at mid.",
             team.enemy_stealth
         )),
-        _ => None,
+        Map::Tok => Some(format!(
+            "They've got {} stealth, keep a peel on our weakest carrier.",
+            team.enemy_stealth
+        )),
+        Map::Ab | Map::Bfg | Map::Dwg | Map::Eots | Map::Tp | Map::Wsg => Some(format!(
+            "They've got {} stealth, sitters stay off the flag and call inc early.",
+            team.enemy_stealth
+        )),
     }
 }
 
@@ -187,11 +255,34 @@ pub fn enemy_knocks_clause(map: Map, team: &Team) -> Option<String> {
             "They've got {} knocks, stay centered in the cart circle.",
             team.enemy_knocks
         )),
+        Map::Dhr => Some(format!(
+            "They've got {} knocks, stay on the inside of the cart and get back on fast.",
+            team.enemy_knocks
+        )),
         Map::Ab | Map::Eots | Map::Tp => Some(format!(
             "They've got {} knocks, watch edges and save a mobility CD.",
             team.enemy_knocks
         )),
         _ => None,
+    }
+}
+
+/// Emits at most ONE enemy counter clause per map in brief 4.3 priority order:
+/// - WSG/TP: T3 (enemy FC, highest priority) > T1 (stealth) > T2 (knocks)
+/// - AB/BFG/DWG/DHR: T1 (stealth) > T2 (knocks)
+/// - EOTS/SSM/TOK: T2 (knocks) > T1 (stealth)
+pub fn enemy_note_clause(map: Map, team: &Team) -> Option<NoteClause> {
+    match map {
+        Map::Wsg | Map::Tp => enemy_fc_clause(map, team)
+            .map(|t| note(NotePriority::EnemyMatchup, t))
+            .or_else(|| enemy_stealth_clause(map, team).map(|t| note(NotePriority::EnemyCounter, t)))
+            .or_else(|| enemy_knocks_clause(map, team).map(|t| note(NotePriority::EnemyCounter, t))),
+        Map::Ab | Map::Bfg | Map::Dwg | Map::Dhr => enemy_stealth_clause(map, team)
+            .map(|t| note(NotePriority::EnemyCounter, t))
+            .or_else(|| enemy_knocks_clause(map, team).map(|t| note(NotePriority::EnemyCounter, t))),
+        Map::Eots | Map::Ssm | Map::Tok => enemy_knocks_clause(map, team)
+            .map(|t| note(NotePriority::EnemyCounter, t))
+            .or_else(|| enemy_stealth_clause(map, team).map(|t| note(NotePriority::EnemyCounter, t))),
     }
 }
 
@@ -236,17 +327,42 @@ pub fn flag_plan_messages(map: Map, team: &Team, empty_open: &str, knock_where: 
     let has_tank = !team.tanks().is_empty();
     let full = team.len() == MAX_TEAM;
 
-    // FC: the tank in a tank match. Otherwise the best non-healer, unless nobody
-    // is mobile or durable enough, in which case a healer carries.
+    // FC: the tank in a tank match. In a full no-tank match with 2+ healers,
+    // mobile durable healers (fc >= 2, mobility >= 2: Pres, MW, Resto Druid) compete
+    // with DPS under `no_tank_fc_key`. With 1 healer, keep the non-healer unless no
+    // non-healer on the team has fc >= 2 or mobility >= 2.
+    let mobile_healer_fc = |s: &Spec| is_healer(s) && s.fc >= 2 && s.mobility >= 2;
+    let has_mobile_or_fc_non_healer = (0..team.len()).any(|i| {
+        let s = team.spec(i);
+        non_healer(s) && (s.fc >= 2 || s.mobility >= 2)
+    });
+    let mut weak_healer_fallback = false;
     let fc = if has_tank {
         p.take(is_tank, fc_key)
     } else if !full {
         p.take_sure(non_healer, fc_key)
+    } else if team.healers().len() >= 2 {
+        let eligible = |s: &Spec| non_healer(s) || mobile_healer_fc(s);
+        let pick = p.peek(eligible, no_tank_fc_key);
+        if pick.is_some_and(|i| is_healer(team.spec(i))) {
+            p.take(eligible, no_tank_fc_key)
+        } else {
+            let healer = p.peek(is_healer, no_tank_fc_key);
+            if !has_mobile_or_fc_non_healer && healer.is_some() {
+                weak_healer_fallback = true;
+                p.take(is_healer, no_tank_fc_key)
+            } else {
+                p.take(non_healer, no_tank_fc_key)
+            }
+        }
     } else {
-        let best = p.peek(non_healer, fc_key).map(|i| team.spec(i));
-        let weak = best.is_none_or(|s| s.fc <= 1 && s.mobility <= 1);
         let healer = p.peek(is_healer, fc_key);
-        if weak && healer.is_some() { p.take(is_healer, fc_key) } else { p.take(non_healer, fc_key) }
+        if !has_mobile_or_fc_non_healer && healer.is_some() {
+            weak_healer_fallback = true;
+            p.take(is_healer, fc_key)
+        } else {
+            p.take(non_healer, fc_key)
+        }
     };
     let fc_is_healer = fc.is_some_and(|i| is_healer(team.spec(i)));
     let fc_clause = match fc {
@@ -254,7 +370,7 @@ pub fn flag_plan_messages(map: Map, team: &Team, empty_open: &str, knock_where: 
             let who = one(team, fc_slot);
             if has_tank {
                 format!("{who} is FC (tank match so no carrier buff, pop defensives early).")
-            } else if fc_is_healer {
+            } else if weak_healer_fallback {
                 format!("{who} is FC (carrier buff is up), no mobile DPS so everyone escorts together.")
             } else if !full {
                 format!("{who} is FC (if a tank joins they take it, otherwise FC gets carrier buff).")
@@ -306,36 +422,51 @@ pub fn flag_plan_messages(map: Map, team: &Team, empty_open: &str, knock_where: 
     };
     let mut assignments = vec![c("Main", main_text)];
 
-    // Msg 3 (Notes): priority order Healers -> Enemy knocks/stealth -> Knocks -> Grips.
+    // Msg 3 (Notes): EnemyMatchup (T3 FC) -> Healers -> EnemyCounter (1 cap) -> Knocks -> Grips.
     let mut notes = Vec::new();
     let healers = team.healers();
     match known_healers(team) {
-        Some(0) => notes.push("No healer, don't take 1v1s, burst EFC fast and keep our FC moving.".to_string()),
+        Some(0) => notes.push(note(
+            NotePriority::Healers,
+            "No healer, don't take 1v1s, burst EFC fast and keep our FC moving.",
+        )),
         Some(1) if !fc_is_healer => {
             let h = one(team, healers[0]);
-            notes.push(format!("{h} stays on FC, offense has no heals so burst EFC fast and don't trade."));
+            notes.push(note(
+                NotePriority::Healers,
+                format!("{h} stays on FC, offense has no heals so burst EFC fast and don't trade."),
+            ));
+        }
+        Some(1) | Some(2) if fc_is_healer && off_healers.is_empty() => {
+            notes.push(note(
+                NotePriority::Healers,
+                "Offense has no heals, burst EFC fast and don't trade.",
+            ));
         }
         Some(k) if k >= 3 && off_healers.len() >= 2 => {
-            notes.push(format!("{} heal offense, focus EFC together and outlast them.", cap_first(&group(team, &off_healers))));
+            notes.push(note(
+                NotePriority::Healers,
+                format!("{} heal offense, focus EFC together and outlast them.", cap_first(&group(team, &off_healers))),
+            ));
         }
         _ => {}
     }
-    if let Some(ek) = enemy_knocks_clause(map, team) {
-        notes.push(ek);
-    }
-    if let Some(es) = enemy_stealth_clause(map, team) {
-        notes.push(es);
+    if let Some(ec) = enemy_note_clause(map, team) {
+        notes.push(ec);
     }
     let not_fc: Vec<usize> = (0..team.len()).filter(|&i| Some(i) != fc).collect();
     if let Some(place) = knock_where {
         let k = knockers(team, &not_fc);
         if !k.is_empty() {
             let kv = if k.len() == 1 { "knocks" } else { "knock" };
-            notes.push(format!("{} {kv} off {place} before fears.", cap_first(&group(team, &k))));
+            notes.push(note(
+                NotePriority::MapUtility,
+                format!("{} {kv} off {place} before fears.", cap_first(&group(team, &k))),
+            ));
         }
     }
     if let Some(g) = grip_clause(team, &not_fc, Some("our FC"), Some("EFC into us")) {
-        notes.push(g);
+        notes.push(note(NotePriority::Support, g));
     }
     if let Some(n_co) = notes_callout(&notes) {
         assignments.push(n_co);

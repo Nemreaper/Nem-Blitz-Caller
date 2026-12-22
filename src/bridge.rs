@@ -1,9 +1,9 @@
 //! Parser for `NBC1|...` comp export strings from the NemBlitzBridge WoW addon.
 //!
-//! Format: `NBC1|<MAP>|<SIDE>|<SLOTS>|<ENEMY_STEALTH>|<ENEMY_KNOCKS>`
-//! Example: `NBC1|EOTS|A|105:Malfurion,256:Anduin,64:Jaina,64:Khadgar|2|3`
+//! Format: `NBC1|<MAP>|<SIDE>|<SLOTS>|<ENEMY_STEALTH>|<ENEMY_KNOCKS>[|<ENEMY_SPECS>]`
+//! Example: `NBC1|EOTS|A|105:Malfurion,256:Anduin,64:Jaina,64:Khadgar|2|3|1468,261,103`
 
-use crate::comp::Team;
+use crate::comp::{Team, MAX_TEAM};
 use crate::specs::spec_id_by_wow_id;
 use crate::strategy::{Map, Side};
 
@@ -56,6 +56,7 @@ pub fn parse(raw: &str) -> Option<BridgeImport> {
     let slots = parts.next().unwrap_or("");
     let enemy_stealth: u8 = parts.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0).min(8);
     let enemy_knocks: u8 = parts.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0).min(8);
+    let enemy_specs_raw = parts.next().unwrap_or("");
 
     let mut team = Team::new();
     let mut skipped = 0usize;
@@ -75,8 +76,20 @@ pub fn parse(raw: &str) -> Option<BridgeImport> {
     if team.is_empty() {
         return None;
     }
+    let mut enemy_specs = Vec::new();
+    for entry in enemy_specs_raw.split(',').filter(|s| !s.trim().is_empty()) {
+        if enemy_specs.len() >= MAX_TEAM {
+            break;
+        }
+        if let Ok(wow_id) = entry.trim().parse::<u16>()
+            && let Some(id) = spec_id_by_wow_id(wow_id)
+        {
+            enemy_specs.push(id);
+        }
+    }
     team.enemy_stealth = enemy_stealth;
     team.enemy_knocks = enemy_knocks;
+    team.enemy_specs = enemy_specs;
     Some(BridgeImport { map, side, team, skipped })
 }
 
@@ -123,5 +136,35 @@ mod tests {
         assert_eq!(imp.side, Side::Alliance);
         assert_eq!(imp.team.len(), 1);
         assert_eq!(imp.skipped, 1);
+    }
+
+    #[test]
+    fn parses_seventh_field_enemy_specs_and_preserves_six_field_compat() {
+        // Legacy 6-field string equals 7-field with empty enemy specs.
+        let legacy = parse("NBC1|WSG|A|105:Malfurion,64:Jaina|2|1").expect("6-field NBC1");
+        let empty_7th = parse("NBC1|WSG|A|105:Malfurion,64:Jaina|2|1|").expect("empty 7th field");
+        assert_eq!(legacy, empty_7th);
+        assert!(legacy.team.enemy_specs.is_empty());
+        assert_eq!(legacy.team.enemy_stealth, 2);
+        assert_eq!(legacy.team.enemy_knocks, 1);
+
+        // 7-field string resolves valid numeric IDs, skips unknown/garbage, and caps at 8.
+        let raw = "NBC1|TP|H|105:Malfurion,64:Jaina|1|2|9999,bad,1468,270,104,73,268,581,261,103,71,64";
+        let mut imp = parse(raw).expect("7-field NBC1");
+        assert_eq!(imp.team.enemy_stealth, 1);
+        assert_eq!(imp.team.enemy_knocks, 2);
+        assert_eq!(imp.skipped, 0, "garbage enemy IDs do not count as skipped ally slots");
+        assert_eq!(imp.team.enemy_specs.len(), MAX_TEAM);
+        let expected: Vec<u8> = [1468, 270, 104, 73, 268, 581, 261, 103]
+            .into_iter()
+            .map(|id| spec_id_by_wow_id(id).unwrap())
+            .collect();
+        assert_eq!(imp.team.enemy_specs, expected);
+
+        // clear() empties enemy_specs alongside roster and counts.
+        imp.team.clear();
+        assert!(imp.team.enemy_specs.is_empty());
+        assert_eq!(imp.team.enemy_stealth, 0);
+        assert_eq!(imp.team.enemy_knocks, 0);
     }
 }

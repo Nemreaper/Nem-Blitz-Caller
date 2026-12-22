@@ -12,6 +12,12 @@ pub fn plan(side: Side, team: &Team) -> MapPlan {
     let (n1, n2) = side.pick(("Farm", "Shrine"), ("Quarry", "Ruins"));
     let near_pair = side.pick("Farm and Shrine", "Quarry and Ruins");
     let enemy_far = side.pick("Quarry or Ruins", "Farm or Shrine");
+    let thin_heals = known_healers(team).is_some_and(|h| h <= 1);
+    let fourth = if thin_heals {
+        "Count their bodies before rotating. Our heals are thin, so hold 3 while even or ahead and skip the 4th."
+    } else {
+        "Count their bodies before rotating. When 2 of ours are shielded, push the 4th. It pays over 3x what 3 nodes do."
+    };
     let (open, assignments) = build_messages(team, n1, n2, near_pair, enemy_far);
     MapPlan {
         pregate: vec![
@@ -22,6 +28,7 @@ pub fn plan(side: Side, team: &Team) -> MapPlan {
         mid: vec![
             c("Timers", "Be back at expiring nodes 10-15s early. Never sit on a shielded node and never leave during the 30s assault."),
             c("Pairs", "Rotate in pairs, never solo. Don't defend a side node before Market is ours, and hold contested nodes with 2."),
+            c("Count", fourth),
         ],
         quick: vec![
             c("Inc Market - 2", "Inc Market - need 2 now"),
@@ -101,29 +108,41 @@ fn build_messages(team: &Team, n1: &str, n2: &str, near_pair: &str, enemy_far: &
     };
     let mut assignments = vec![c("Main", main_text)];
 
-    // Msg 3 (Notes): Healers -> Enemy stealth -> Utility (DH sight, Grips, Slow escort).
+    // Msg 3 (Notes): Healers -> Enemy counter (1 cap) -> Utility (DH sight) -> Support (Grips, Slow escort).
     let mut notes = Vec::new();
     let h = team.healers();
     match known_healers(team) {
-        Some(0) => notes.push("No healer, don't take 1v1s, move between nodes as a group.".to_string()),
+        Some(0) => notes.push(note(
+            NotePriority::Healers,
+            "No healer, don't take 1v1s, move between nodes as a group.",
+        )),
         Some(1) => {
             let x = one(team, h[0]);
-            notes.push(format!("{x} stays with Market, peel them first. Side pairs play safe."));
+            notes.push(note(
+                NotePriority::Healers,
+                format!("{x} stays with Market, peel them first. Side pairs play safe."),
+            ));
         }
         Some(2) | None => {}
-        Some(k) => notes.push(format!("All {k} healers start Market, then 1 rotates with the pair that leaves.")),
+        Some(k) => notes.push(note(
+            NotePriority::Healers,
+            format!("All {k} healers start Market, then 1 rotates with the pair that leaves."),
+        )),
     }
-    if let Some(es) = enemy_stealth_clause(Map::Dwg, team) {
-        notes.push(es);
+    if let Some(ec) = enemy_note_clause(Map::Dwg, team) {
+        notes.push(ec);
     }
     let dh: Vec<usize> = team.slots_where(|s| s.class == Class::DemonHunter);
     if !dh.is_empty() {
         let uv = if dh.len() == 1 { "uses" } else { "use" };
-        notes.push(format!("{} {uv} Spectral Sight on our nodes.", cap_first(&group(team, &dh))));
+        notes.push(note(
+            NotePriority::MapUtility,
+            format!("{} {uv} Spectral Sight on our nodes.", cap_first(&group(team, &dh))),
+        ));
     }
     let others: Vec<usize> = (0..team.len()).filter(|&i| !near.contains(&i)).collect();
     if let Some(g) = grip_clause(team, &others, None, Some("cappers off our nodes")) {
-        notes.push(g);
+        notes.push(note(NotePriority::Support, g));
     }
     if sm.healers > 0 {
         let slow: Vec<usize> = (0..team.len())
@@ -131,7 +150,10 @@ fn build_messages(team: &Team, n1: &str, n2: &str, near_pair: &str, enemy_far: &
             .collect();
         if !slow.is_empty() {
             let tv = if slow.len() == 1 { "travels" } else { "travel" };
-            notes.push(format!("{} {tv} with a healer between nodes.", cap_first(&group(team, &slow))));
+            notes.push(note(
+                NotePriority::Support,
+                format!("{} {tv} with a healer between nodes.", cap_first(&group(team, &slow))),
+            ));
         }
     }
     if let Some(n_co) = notes_callout(&notes) {

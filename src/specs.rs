@@ -157,7 +157,7 @@ pub static SPECS: [Spec; SPEC_COUNT] = [
     s(104,  Druid,       "Guardian",      "Guardian Druid", Tank,   2, 2, 3, 3, 1, 2, 3, 2, No),
     s(105,  Druid,       "Restoration",   "Resto Druid",    Healer, 2, 2, 2, 2, 2, 2, 2, 1, No),
     s(1467, Evoker,      "Devastation",   "Dev Evoker",     Ranged, 0, 2, 1, 1, 0, 3, 1, 1, Ally),  // Rescue
-    s(1468, Evoker,      "Preservation",  "Pres Evoker",    Healer, 0, 2, 1, 2, 0, 3, 1, 1, Ally),  // Rescue
+    s(1468, Evoker,      "Preservation",  "Pres Evoker",    Healer, 0, 2, 3, 2, 0, 3, 1, 1, Ally),  // Rescue
     // LOW: Aug talents were cut in Midnight and no Blitz source was found.
     s(1473, Evoker,      "Augmentation",  "Aug Evoker",     Ranged, 0, 2, 1, 1, 0, 3, 1, 1, Ally),  // Rescue
     s(253,  Hunter,      "Beast Mastery", "BM Hunter",      Ranged, 1, 2, 1, 3, 2, 0, 1, 2, No),
@@ -168,7 +168,7 @@ pub static SPECS: [Spec; SPEC_COUNT] = [
     s(63,   Mage,        "Fire",          "Fire Mage",      Ranged, 1, 2, 1, 2, 2, 0, 0, 2, No),
     s(64,   Mage,        "Frost",         "Frost Mage",     Ranged, 1, 2, 1, 2, 2, 0, 0, 2, No),
     s(268,  Monk,        "Brewmaster",    "Brew Monk",      Tank,   0, 3, 3, 2, 0, 3, 3, 1, No),
-    s(270,  Monk,        "Mistweaver",    "MW Monk",        Healer, 0, 2, 1, 2, 1, 3, 1, 1, No),
+    s(270,  Monk,        "Mistweaver",    "MW Monk",        Healer, 0, 3, 2, 2, 1, 3, 1, 1, No),
     s(269,  Monk,        "Windwalker",    "WW Monk",        Melee,  0, 3, 2, 2, 1, 3, 1, 2, No),
     s(65,   Paladin,     "Holy",          "Holy Pally",     Healer, 0, 1, 1, 2, 0, 0, 2, 1, No),
     s(66,   Paladin,     "Protection",    "Prot Pally",     Tank,   0, 2, 2, 3, 0, 0, 2, 2, No),
