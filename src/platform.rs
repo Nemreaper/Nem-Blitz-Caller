@@ -274,6 +274,11 @@ pub fn write_file_atomic(target_dir: &Path, file_name: &str, contents: &[u8]) ->
     Ok(())
 }
 
+#[cfg(windows)]
+fn map_windows_clipboard_sequence(raw: u32) -> Option<u64> {
+    (raw != 0).then_some(u64::from(raw))
+}
+
 /// Returns the OS clipboard change counter when supported (`GetClipboardSequenceNumber` on Windows,
 /// `NSPasteboard.changeCount` on macOS), or `None` when unavailable.
 #[cfg(windows)]
@@ -282,8 +287,7 @@ pub fn clipboard_sequence_number() -> Option<u64> {
     unsafe extern "system" {
         fn GetClipboardSequenceNumber() -> u32;
     }
-    let seq = unsafe { GetClipboardSequenceNumber() };
-    (seq != 0).then_some(u64::from(seq))
+    map_windows_clipboard_sequence(unsafe { GetClipboardSequenceNumber() })
 }
 
 /// Returns the OS clipboard change counter when supported (`GetClipboardSequenceNumber` on Windows,
@@ -646,8 +650,24 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_clipboard_sequence_number_is_available() {
+        assert_eq!(map_windows_clipboard_sequence(0), None);
+        assert_eq!(map_windows_clipboard_sequence(42), Some(42));
+        assert_eq!(map_windows_clipboard_sequence(u32::MAX), Some(u64::from(u32::MAX)));
+
         let seq = clipboard_sequence_number();
-        assert!(seq.is_some(), "GetClipboardSequenceNumber should return non-zero on Windows desktop");
+        if let Some(n) = seq {
+            assert!(n > 0);
+        }
+        // Interactive Windows desktops return a non-zero sequence number; headless CI service
+        // sessions without WINSTA_ACCESSCLIPBOARD legitimately return 0 (`None`).
+        let is_ci = std::env::var_os("CI").is_some()
+            || std::env::var_os("GITHUB_ACTIONS").is_some();
+        if !is_ci {
+            assert!(
+                seq.is_some(),
+                "GetClipboardSequenceNumber should return non-zero on interactive Windows desktop"
+            );
+        }
     }
 
     #[test]

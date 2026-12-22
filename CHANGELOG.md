@@ -2,6 +2,11 @@
 
 All notable changes to **Nem: Blitz Caller** are documented in this file.
 
+## [0.6.1] - 2026-12-22
+
+### Build & CI
+- Made `platform::tests::windows_clipboard_sequence_number_is_available` headless-CI-safe when `GetClipboardSequenceNumber()` returns `0` (`None`) on non-interactive Windows runners while continuing to verify the Win32 call and sequence mapping helper.
+
 ## [0.6.0] - 2026-12-22
 
 ### NemBlitzBridge (v1.0.1)
