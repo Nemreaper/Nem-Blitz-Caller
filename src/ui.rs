@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{
     self, Align, Align2, Color32, ColorImage, CornerRadius, CursorIcon, Event, FontFamily, FontId, Frame, Key, Layout,
@@ -26,6 +26,9 @@ use crate::updater::{
 };
 
 const FLASH_SECS: f64 = 1.2;
+const CLIP_POLL_INTERVAL: Duration = Duration::from_millis(700);
+const MATCH_SIZE_SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
+const STATUS_NOTICE_DURATION: Duration = Duration::from_secs(4);
 const MAX_UNDO: usize = 32;
 const MAX_CUSTOM_QUICK: usize = 4;
 const SETUP_MIN_SIZE: Vec2 = vec2(960.0, 620.0);
@@ -86,17 +89,23 @@ impl Prefs {
                     };
                 }
                 "match_w" => {
-                    if let Ok(x) = v.trim().parse::<f32>() {
+                    if let Ok(x) = v.trim().parse::<f32>()
+                        && x.is_finite()
+                    {
                         mw = x.clamp(MATCH_MIN_SIZE.x, 1200.0);
                     }
                 }
                 "match_h" => {
-                    if let Ok(y) = v.trim().parse::<f32>() {
+                    if let Ok(y) = v.trim().parse::<f32>()
+                        && y.is_finite()
+                    {
                         mh = y.clamp(MATCH_MIN_SIZE.y, 1200.0);
                     }
                 }
                 "zoom" => {
-                    if let Ok(z) = v.trim().parse::<f32>() {
+                    if let Ok(z) = v.trim().parse::<f32>()
+                        && z.is_finite()
+                    {
                         prefs.zoom = z.clamp(0.9, 1.25);
                     }
                 }
@@ -172,12 +181,70 @@ impl Prefs {
         Self::parse(&raw)
     }
 
+    fn save_to(&self, path: &Path) -> Result<(), String> {
+        let dir = path
+            .parent()
+            .ok_or_else(|| format!("Invalid preferences path: {}", path.display()))?;
+        let file_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| format!("Invalid preferences file name: {}", path.display()))?;
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("Failed to create {}: {e}", dir.display()))?;
+        platform::write_file_atomic(dir, file_name, self.serialize().as_bytes())
+    }
+
     fn save(&self) {
         let Some(p) = Self::path() else { return };
-        if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
+        let _ = self.save_to(&p);
+    }
+}
+
+enum ClipboardRead {
+    Text(String),
+    Empty,
+}
+
+trait ClipboardBackend {
+    fn sequence_number(&mut self) -> Option<u64>;
+    fn get_text(&mut self) -> Result<ClipboardRead, String>;
+    fn set_text(&mut self, text: &str) -> Result<(), String>;
+}
+
+struct SystemClipboard {
+    inner: Option<arboard::Clipboard>,
+}
+
+impl SystemClipboard {
+    fn new() -> Self {
+        Self {
+            inner: arboard::Clipboard::new().ok(),
         }
-        let _ = std::fs::write(p, self.serialize());
+    }
+
+    fn ensure(&mut self) -> Result<&mut arboard::Clipboard, String> {
+        if self.inner.is_none() {
+            self.inner = Some(arboard::Clipboard::new().map_err(|e| e.to_string())?);
+        }
+        Ok(self.inner.as_mut().expect("clipboard initialized"))
+    }
+}
+
+impl ClipboardBackend for SystemClipboard {
+    fn sequence_number(&mut self) -> Option<u64> {
+        platform::clipboard_sequence_number()
+    }
+
+    fn get_text(&mut self) -> Result<ClipboardRead, String> {
+        match self.ensure()?.get_text() {
+            Ok(text) => Ok(ClipboardRead::Text(text)),
+            Err(arboard::Error::ContentNotAvailable) => Ok(ClipboardRead::Empty),
+            Err(err) => Err(err.to_string()),
+        }
+    }
+
+    fn set_text(&mut self, text: &str) -> Result<(), String> {
+        self.ensure()?.set_text(text.to_string()).map_err(|e| e.to_string())
     }
 }
 
@@ -213,6 +280,27 @@ struct Line {
     part: Option<(usize, usize)>,
     /// Quick-call lines are repeatable and never mark as copied or move NEXT.
     repeatable: bool,
+    /// Zero-based personal custom quick-call slot (`0..MAX_CUSTOM_QUICK`) on the primary line of a custom call.
+    custom_slot: Option<usize>,
+}
+
+impl Line {
+    /// Label drawn inside 1-line dense Quick Call tiles and compact status readouts.
+    /// Built-in calls use their concise action label; custom calls display their own text.
+    fn dense_label(&self) -> &str {
+        if self.label == "Custom" { &self.body } else { self.label }
+    }
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        let trimmed: String = head.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{trimmed}…")
+    } else {
+        head
+    }
 }
 
 struct ViewSection {
@@ -252,11 +340,12 @@ impl Plan {
                         body,
                         part: (n > 1).then_some((i + 1, n)),
                         repeatable: is_quick,
+                        custom_slot: None,
                     });
                 }
             }
             if is_quick {
-                for raw in custom_quick.iter().take(MAX_CUSTOM_QUICK) {
+                for (slot_idx, raw) in custom_quick.iter().take(MAX_CUSTOM_QUICK).enumerate() {
                     let parts = split(raw, prefix);
                     let n = parts.len();
                     for (i, text) in parts.into_iter().enumerate() {
@@ -269,6 +358,7 @@ impl Plan {
                             body,
                             part: (n > 1).then_some((i + 1, n)),
                             repeatable: true,
+                            custom_slot: (i == 0).then_some(slot_idx),
                         });
                     }
                 }
@@ -292,8 +382,15 @@ pub struct BlitzApp {
     undo_stack: Vec<UndoSnap>,
     on_top: bool,
     auto_watch: bool,
-    last_clip_poll: f64,
+    last_clip_poll: Option<Instant>,
+    last_clip_seq: Option<u64>,
     last_imported_nbc: Option<String>,
+    clipboard: Box<dyn ClipboardBackend>,
+    /// `(message, is_error, created_at)` shown briefly for clipboard errors or partial imports.
+    status_notice: Option<(String, bool, Instant)>,
+    /// Held partial same-map/same-side auto-watch export waiting for explicit user Replace/Dismiss.
+    pending_partial_import: Option<(bridge::BridgeImport, String)>,
+    pending_match_size_save: Option<Instant>,
     match_view: bool,
     quick_dock_open: bool,
     custom_editor_open: bool,
@@ -305,6 +402,12 @@ pub struct BlitzApp {
     entered_match_maximized: bool,
     zoom: f32,
     persist_prefs: bool,
+    #[cfg(test)]
+    prefs_path_override: Option<PathBuf>,
+    #[cfg(test)]
+    last_top_bar_gap: Option<f32>,
+    #[cfg(test)]
+    last_custom_editor_rendered: bool,
     plan: Plan,
     dirty: bool,
     copied: Vec<bool>,
@@ -312,10 +415,10 @@ pub struct BlitzApp {
     /// `(body, label, timestamp, is_opener, is_quick)` — keyed by body so roster edits cannot flash
     /// the wrong index, `label` feeds collapsed-dock confirmation, `is_opener` tracks opener flashes,
     /// and `is_quick` restricts hidden Quick Calls confirmation strictly to repeatable Quick Calls.
-    flash: Option<(String, &'static str, f64, bool, bool)>,
+    flash: Option<(String, String, f64, bool, bool)>,
     /// `(full_text, label, is_quick)` of the line most recently written to the system clipboard,
     /// matched against full prefixed text so changing `/bg` to `/i` never mislabels an old copy.
-    last_clipboard: Option<(String, &'static str, bool)>,
+    last_clipboard: Option<(String, String, bool)>,
     /// Timestamp and pointer position of the last mouse card copy to ignore accidental slow double-clicks.
     last_card_click: Option<(f64, egui::Pos2)>,
     /// `(spec_id, timestamp)` after crossing the 8/8 full-team boundary so rapid clicks cannot immediately reverse.
@@ -390,8 +493,10 @@ impl BlitzApp {
         let n = plan.lines.len();
         let (custom_addons_dir, detected_addons_dir, bridge_status, bridge_banner_dismissed, bridge_drawer_open) =
             if persist_prefs {
-                let detected = platform::detect_wow_retail_addons_dir();
-                let custom = prefs.addons_dir;
+                let (custom, detected) = platform::resolve_startup_addons_dirs(
+                    prefs.addons_dir,
+                    platform::detect_wow_retail_addons_dir,
+                );
                 let status = custom
                     .as_deref()
                     .or(detected.as_deref())
@@ -417,8 +522,13 @@ impl BlitzApp {
             undo_stack: Vec::new(),
             on_top: prefs.on_top,
             auto_watch: prefs.auto_watch,
-            last_clip_poll: 0.0,
+            last_clip_poll: None,
+            last_clip_seq: None,
             last_imported_nbc: None,
+            clipboard: Box::new(SystemClipboard::new()),
+            status_notice: None,
+            pending_partial_import: None,
+            pending_match_size_save: None,
             match_view,
             quick_dock_open: true,
             custom_editor_open: false,
@@ -430,6 +540,12 @@ impl BlitzApp {
             entered_match_maximized: false,
             zoom: prefs.zoom,
             persist_prefs,
+            #[cfg(test)]
+            prefs_path_override: None,
+            #[cfg(test)]
+            last_top_bar_gap: None,
+            #[cfg(test)]
+            last_custom_editor_rendered: false,
             plan,
             dirty: false,
             copied: vec![false; n],
@@ -457,10 +573,7 @@ impl BlitzApp {
         }
     }
 
-    fn save_prefs(&self) {
-        if !self.persist_prefs {
-            return;
-        }
+    fn current_prefs(&self) -> Prefs {
         Prefs {
             on_top: self.on_top,
             auto_watch: self.auto_watch,
@@ -472,7 +585,18 @@ impl BlitzApp {
             addons_dir: self.custom_addons_dir.clone(),
             bridge_banner_dismissed: self.bridge_banner_dismissed,
         }
-        .save();
+    }
+
+    fn save_prefs(&self) {
+        if !self.persist_prefs {
+            return;
+        }
+        #[cfg(test)]
+        if let Some(path) = &self.prefs_path_override {
+            let _ = self.current_prefs().save_to(path);
+            return;
+        }
+        self.current_prefs().save();
     }
 
     fn active_addons_dir(&self) -> Option<&Path> {
@@ -490,10 +614,17 @@ impl BlitzApp {
 
     fn browse_wow_addons_folder(&mut self) {
         if let Some(chosen) = bridge_installer::pick_wow_addons_folder(self.active_addons_dir()) {
-            self.custom_addons_dir = Some(chosen);
-            self.bridge_notice = None;
-            self.refresh_bridge_status();
-            self.save_prefs();
+            if platform::is_valid_wow_addons_dir(&chosen) {
+                self.custom_addons_dir = Some(chosen);
+                self.bridge_notice = None;
+                self.refresh_bridge_status();
+                self.save_prefs();
+            } else {
+                self.bridge_notice = Some(BridgeNotice::Error(
+                    "Not a valid World of Warcraft AddOns folder. Select your World of Warcraft or _retail_/Interface/AddOns folder."
+                        .to_string(),
+                ));
+            }
         }
     }
 
@@ -502,8 +633,10 @@ impl BlitzApp {
             Some(dir) => dir,
             None => match bridge_installer::pick_wow_addons_folder(None) {
                 Some(chosen) => {
-                    self.custom_addons_dir = Some(chosen.clone());
-                    self.save_prefs();
+                    if platform::is_valid_wow_addons_dir(&chosen) {
+                        self.custom_addons_dir = Some(chosen.clone());
+                        self.save_prefs();
+                    }
                     chosen
                 }
                 None => return,
@@ -523,38 +656,157 @@ impl BlitzApp {
         }
     }
 
+    fn set_status_notice(&mut self, msg: String, is_error: bool, now: Instant) {
+        self.status_notice = Some((msg, is_error, now));
+    }
+
     fn apply_bridge_import(&mut self, imp: bridge::BridgeImport, raw: &str) {
         self.push_undo_labeled("bridge import", true, false);
+        let same_context = self.map == imp.map && self.side == imp.side;
+        let imported_count = imp.team.len();
+        let skipped = imp.skipped;
         self.map = imp.map;
         self.side = imp.side;
         self.team = imp.team;
-        self.clear_copied_state();
-        self.reset_scroll = true;
-        self.was_mid_first = false;
+        self.pending_partial_import = None;
+        if !same_context {
+            self.clear_copied_state();
+        }
         self.last_imported_nbc = Some(raw.trim().to_string());
         self.dirty = true;
+        if skipped > 0 {
+            let noun = if skipped == 1 { "unknown spec" } else { "unknown specs" };
+            self.set_status_notice(
+                format!("Imported {imported_count}/{MAX_TEAM}, {skipped} {noun}"),
+                false,
+                Instant::now(),
+            );
+        } else {
+            self.status_notice = None;
+        }
+    }
+
+    fn try_import_text_with_origin(&mut self, raw: &str, from_watch: bool) -> bool {
+        let Some(imp) = bridge::parse(raw) else {
+            if !from_watch {
+                self.set_status_notice("No valid Blitz Bridge comp on clipboard".to_string(), true, Instant::now());
+            }
+            return false;
+        };
+        if from_watch && imp.map == self.map && imp.side == self.side && imp.team.len() < self.team.len() {
+            let trimmed = raw.trim().to_string();
+            self.last_imported_nbc = Some(trimmed.clone());
+            self.pending_partial_import = Some((imp, trimmed));
+            return false;
+        }
+        self.apply_bridge_import(imp, raw);
+        true
     }
 
     fn try_import_text(&mut self, raw: &str) -> bool {
-        if let Some(imp) = bridge::parse(raw) {
-            self.apply_bridge_import(imp, raw);
+        self.try_import_text_with_origin(raw, false)
+    }
+
+    fn try_import_clipboard(&mut self, only_if_new: bool) -> bool {
+        let seq = self.clipboard.sequence_number();
+        if only_if_new
+            && let Some(cur_seq) = seq
+            && self.last_clip_seq == Some(cur_seq)
+        {
+            return false;
+        }
+
+        let text = match self.clipboard.get_text() {
+            Ok(ClipboardRead::Text(t)) => {
+                if let Some(cur_seq) = seq {
+                    self.last_clip_seq = Some(cur_seq);
+                }
+                t
+            }
+            Ok(ClipboardRead::Empty) => {
+                if let Some(cur_seq) = seq {
+                    self.last_clip_seq = Some(cur_seq);
+                }
+                if !only_if_new {
+                    self.set_status_notice(
+                        "Clipboard is empty — copy a comp from NemBlitzBridge first".to_string(),
+                        true,
+                        Instant::now(),
+                    );
+                }
+                return false;
+            }
+            Err(_) => {
+                if !only_if_new {
+                    self.set_status_notice("Clipboard busy, try again".to_string(), true, Instant::now());
+                }
+                return false;
+            }
+        };
+
+        let trimmed = text.trim();
+        if !trimmed.starts_with("NBC1|") {
+            if !only_if_new {
+                self.set_status_notice("No valid Blitz Bridge comp on clipboard".to_string(), true, Instant::now());
+            }
+            return false;
+        }
+        if only_if_new && seq.is_none() && self.last_imported_nbc.as_deref() == Some(trimmed) {
+            return false;
+        }
+        self.try_import_text_with_origin(trimmed, only_if_new)
+    }
+
+    fn poll_auto_watch(&mut self, ctx: &egui::Context, now: Instant) {
+        if !self.auto_watch || !self.persist_prefs {
+            return;
+        }
+        let due = self
+            .last_clip_poll
+            .is_none_or(|prev| now.saturating_duration_since(prev) >= CLIP_POLL_INTERVAL);
+        if due {
+            self.last_clip_poll = Some(now);
+            if self.try_import_clipboard(true) {
+                self.rebuild_if_dirty();
+                ctx.request_repaint();
+            }
+        }
+        ctx.request_repaint_after(CLIP_POLL_INTERVAL);
+    }
+
+    fn schedule_match_size_save(&mut self, clamped: Vec2, now: Instant) -> bool {
+        if (clamped.x - self.saved_match_size.x).abs() > 4.0
+            || (clamped.y - self.saved_match_size.y).abs() > 4.0
+        {
+            self.saved_match_size = clamped;
+            self.pending_match_size_save = Some(now);
             true
         } else {
             false
         }
     }
 
-    fn try_import_clipboard(&mut self, only_if_new: bool) -> bool {
-        let Ok(mut cb) = arboard::Clipboard::new() else { return false };
-        let Ok(text) = cb.get_text() else { return false };
-        let trimmed = text.trim();
-        if !trimmed.starts_with("NBC1|") {
+    fn flush_pending_match_size_save(&mut self, now: Instant) -> bool {
+        let Some(since) = self.pending_match_size_save else {
             return false;
+        };
+        if now.saturating_duration_since(since) >= MATCH_SIZE_SAVE_DEBOUNCE {
+            self.pending_match_size_save = None;
+            self.save_prefs();
+            true
+        } else {
+            false
         }
-        if only_if_new && self.last_imported_nbc.as_deref() == Some(trimmed) {
-            return false;
+    }
+
+    /// Immediately persists any pending debounced match-size save (used on app shutdown).
+    fn flush_pending_match_size_save_now(&mut self) -> bool {
+        if self.pending_match_size_save.take().is_some() {
+            self.save_prefs();
+            true
+        } else {
+            false
         }
-        self.try_import_text(trimmed)
     }
 
     fn push_undo(&mut self, restore_copied: bool) {
@@ -631,6 +883,7 @@ impl BlitzApp {
         } else {
             if !maximized && !self.entered_match_maximized && let Some(sz) = current_sz {
                 self.saved_match_size = vec2(sz.x.clamp(MATCH_MIN_SIZE.x, 1200.0), sz.y.clamp(MATCH_MIN_SIZE.y, 1200.0));
+                self.pending_match_size_save = None;
                 self.save_prefs();
             }
             self.entered_match_maximized = false;
@@ -657,6 +910,12 @@ impl BlitzApp {
             self.held_open.clear();
             self.was_mid_first = false;
             self.reset_scroll = true;
+            self.pending_partial_import = None;
+        } else {
+            // Prune obsolete bodies whenever the plan changes so an A -> B -> A roster edit
+            // cannot revive stale copied marks without a fresh copy.
+            self.copied_bodies
+                .retain(|b| self.plan.lines.iter().any(|l| !l.repeatable && l.body == *b));
         }
         self.copied = self
             .plan
@@ -693,6 +952,7 @@ impl BlitzApp {
         if let Some(id) = self.my_spec {
             self.team.add(id);
         }
+        self.pending_partial_import = None;
         self.clear_copied_state();
         if self.match_view {
             self.set_match_view(ctx, false);
@@ -700,16 +960,56 @@ impl BlitzApp {
         self.dirty = true;
     }
 
+    fn custom_quick_line_index(&self, slot: usize) -> Option<usize> {
+        let quick_sec = self.plan.sections.get(3)?;
+        quick_sec
+            .lines
+            .clone()
+            .find(|&idx| self.plan.lines[idx].custom_slot == Some(slot))
+    }
+
+    fn handle_card_click(
+        &mut self,
+        ctx: &egui::Context,
+        i: usize,
+        from_pointer: bool,
+        pos: Option<egui::Pos2>,
+        now: f64,
+    ) -> bool {
+        let repeat = if from_pointer && let Some(p) = pos {
+            !self.plan.lines[i].repeatable
+                && self.last_card_click.is_some_and(|(t, prev)| now - t < 0.5 && prev.distance(p) < 4.0)
+        } else {
+            false
+        };
+        if repeat {
+            return false;
+        }
+        let ok = self.copy(ctx, i, !from_pointer);
+        if ok && from_pointer && let Some(p) = pos {
+            self.last_card_click = Some((now, p));
+        }
+        ok
+    }
+
     /// Next uncopied line inside Pre-gate + Assignments only.
     fn next_opener_line(&self) -> Option<usize> {
         (0..self.plan.opener_end).find(|&i| !self.copied[i])
     }
 
-    fn copy(&mut self, ctx: &egui::Context, i: usize, from_keyboard: bool) {
+    fn copy(&mut self, ctx: &egui::Context, i: usize, from_keyboard: bool) -> bool {
+        let text = self.plan.lines[i].text.clone();
+        if self.clipboard.set_text(&text).is_err() {
+            self.set_status_notice("Clipboard busy, try again".to_string(), true, Instant::now());
+            return false;
+        }
+        self.last_clip_seq = self.clipboard.sequence_number();
+        if self.status_notice.as_ref().is_some_and(|(_, is_err, _)| *is_err) {
+            self.status_notice = None;
+        }
         let line = &self.plan.lines[i];
-        ctx.copy_text(line.text.clone());
         let body = line.body.clone();
-        let label = line.label;
+        let label = truncate_chars(line.dense_label(), 26);
         let is_opener = i < self.plan.opener_end;
         let is_quick = line.repeatable;
         if !is_quick {
@@ -732,8 +1032,9 @@ impl BlitzApp {
                 self.pending_realign = true;
             }
         }
-        self.last_clipboard = Some((line.text.clone(), label, is_quick));
+        self.last_clipboard = Some((text, label.clone(), is_quick));
         self.flash = Some((body, label, ctx.input(|inp| inp.time), is_opener, is_quick));
+        true
     }
 
     fn is_flashing(&self, body: &str) -> bool {
@@ -744,21 +1045,21 @@ impl BlitzApp {
         self.flash.as_ref().is_some_and(|(_, _, _, is_op, _)| *is_op)
     }
 
-    fn quick_flash_label(&self) -> Option<&'static str> {
+    fn quick_flash_label(&self) -> Option<&str> {
         self.flash.as_ref().and_then(|(b, lbl, _, _, is_q)| {
-            (*is_q && self.plan.lines.iter().any(|l| l.repeatable && l.body == *b)).then_some(*lbl)
+            (*is_q && self.plan.lines.iter().any(|l| l.repeatable && l.body == *b)).then_some(lbl.as_str())
         })
     }
 
-    fn active_quick_last_label(&self) -> Option<&'static str> {
+    fn active_quick_last_label(&self) -> Option<&str> {
         self.last_clipboard.as_ref().and_then(|(t, lbl, is_q)| {
-            (*is_q && self.plan.lines.iter().any(|l| l.repeatable && l.text == *t)).then_some(*lbl)
+            (*is_q && self.plan.lines.iter().any(|l| l.repeatable && l.text == *t)).then_some(lbl.as_str())
         })
     }
 
-    fn active_last_clipboard(&self) -> Option<(&'static str, bool)> {
+    fn active_last_clipboard(&self) -> Option<(&str, bool)> {
         self.last_clipboard.as_ref().and_then(|(t, lbl, is_q)| {
-            self.plan.lines.iter().any(|l| l.text == *t).then_some((*lbl, *is_q))
+            self.plan.lines.iter().any(|l| l.text == *t).then_some((lbl.as_str(), *is_q))
         })
     }
 
@@ -767,11 +1068,17 @@ impl BlitzApp {
     fn top_bar(&mut self, ui: &mut Ui) {
         let avail_w = ui.available_width();
         let compact = self.match_view && avail_w < 720.0;
+        let update_pill = (!self.match_view).then(|| self.updater.top_pill_label()).flatten();
+        let tight_setup = !self.match_view && avail_w < 1060.0 && update_pill.is_some();
+        let mut brand_right = 0.0f32;
+        let mut leftmost_pill = f32::INFINITY;
         ui.horizontal_centered(|ui| {
-            ui.add(egui::Image::new(&self.brand_tex).fit_to_exact_size(vec2(26.0, 26.0)));
+            let icon_resp = ui.add(egui::Image::new(&self.brand_tex).fit_to_exact_size(vec2(26.0, 26.0)));
+            brand_right = icon_resp.rect.right();
             if !compact {
                 ui.add_space(6.0);
-                ui.label(egui::RichText::new("Nem: Blitz Caller").font(font_bold(18.0)).color(ACCENT));
+                let title_resp = ui.label(egui::RichText::new("Nem: Blitz Caller").font(font_bold(18.0)).color(ACCENT));
+                brand_right = title_resp.rect.right();
             }
 
             if self.match_view {
@@ -782,21 +1089,26 @@ impl BlitzApp {
                     parts.push(format!("{}H {}T {}D", s.healers, s.tanks, s.dps));
                 }
                 let summary = parts.join(" · ");
-                status_badge(ui, &summary, TEXT);
+                let badge_resp = status_badge(ui, &summary, TEXT);
+                brand_right = badge_resp.rect.right();
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = if compact { 4.0 } else { 6.0 };
+                ui.spacing_mut().item_spacing.x = if compact || tight_setup { 4.0 } else { 6.0 };
 
                 let on_top_label = if compact {
                     if self.on_top { "Pin: ON" } else { "Pin" }
+                } else if tight_setup {
+                    if self.on_top { "Pin: ON" } else { "Pin: off" }
                 } else if self.on_top {
                     "On top: ON"
                 } else {
                     "On top: off"
                 };
-                let pin_resp = pill(ui, on_top_label, self.on_top, ACCENT, if compact { 38.0 } else { 92.0 })
+                let pin_min_w = if compact { 38.0 } else if tight_setup { 54.0 } else { 92.0 };
+                let pin_resp = pill(ui, on_top_label, self.on_top, ACCENT, pin_min_w)
                     .on_hover_text("Keep window above WoW (always on top)");
+                leftmost_pill = leftmost_pill.min(pin_resp.rect.left());
                 if pin_resp.clicked() {
                     clear_focus(ui, pin_resp.id);
                     self.on_top = !self.on_top;
@@ -805,13 +1117,15 @@ impl BlitzApp {
                     self.save_prefs();
                 }
 
-                let chat_label = if compact {
+                let chat_label = if compact || tight_setup {
                     self.prefix.label().to_string()
                 } else {
                     format!("Chat: {}", self.prefix.label())
                 };
-                let chat_resp = pill(ui, &chat_label, self.prefix != Prefix::Bg, ACCENT, if compact { 36.0 } else { 86.0 })
+                let chat_min_w = if compact { 36.0 } else if tight_setup { 38.0 } else { 86.0 };
+                let chat_resp = pill(ui, &chat_label, self.prefix != Prefix::Bg, ACCENT, chat_min_w)
                     .on_hover_text(format!("Click to cycle chat prefix (/bg, /i, /p, /ra, none); resets copied markers ({CMD_KEY_LABEL}+Z undoes). Right-click for /bg."));
+                leftmost_pill = leftmost_pill.min(chat_resp.rect.left());
                 if chat_resp.clicked() {
                     clear_focus(ui, chat_resp.id);
                     self.push_undo_labeled("chat prefix change", true, false);
@@ -833,11 +1147,15 @@ impl BlitzApp {
                     "Edit"
                 } else if self.match_view {
                     "Edit setup"
+                } else if tight_setup {
+                    "Match"
                 } else {
                     "Match view"
                 };
-                let mv_resp = action_pill(ui, mv_label, true, if compact { 40.0 } else { 92.0 })
+                let mv_min_w = if compact { 40.0 } else if tight_setup { 54.0 } else { 92.0 };
+                let mv_resp = action_pill(ui, mv_label, true, mv_min_w)
                     .on_hover_text(format!("Toggle compact match overlay (M · {CMD_KEY_LABEL} +/- adjusts text size)"));
+                leftmost_pill = leftmost_pill.min(mv_resp.rect.left());
                 if mv_resp.clicked() {
                     clear_focus(ui, mv_resp.id);
                     let ctx = ui.ctx().clone();
@@ -845,15 +1163,17 @@ impl BlitzApp {
                 }
 
                 // Visually separate destructive "New" from "Edit" with a subtle divider.
-                ui.add_space(if compact { 4.0 } else { 6.0 });
+                ui.add_space(if compact || tight_setup { 4.0 } else { 6.0 });
                 let (div, _) = ui.allocate_exact_size(vec2(1.0, 18.0), Sense::hover());
                 ui.painter().rect_filled(div, CornerRadius::ZERO, BORDER);
-                ui.add_space(if compact { 4.0 } else { 6.0 });
+                ui.add_space(if compact || tight_setup { 4.0 } else { 6.0 });
 
                 let can_reset = !self.team.is_empty() || self.copied.iter().any(|&c| c);
-                let new_label = if compact { "New" } else { "New match" };
-                let new_resp = action_pill(ui, new_label, can_reset, if compact { 38.0 } else { 86.0 })
+                let new_label = if compact || tight_setup { "New" } else { "New match" };
+                let new_min_w = if compact { 38.0 } else if tight_setup { 44.0 } else { 86.0 };
+                let new_resp = action_pill(ui, new_label, can_reset, new_min_w)
                     .on_hover_text(format!("Clear team and copied state for the next queue ({CMD_KEY_LABEL}+N · {CMD_KEY_LABEL}+Z restores)"));
+                leftmost_pill = leftmost_pill.min(new_resp.rect.left());
                 if new_resp.clicked() {
                     clear_focus(ui, new_resp.id);
                     let ctx = ui.ctx().clone();
@@ -862,23 +1182,32 @@ impl BlitzApp {
 
                 if !compact {
                     let watch_lbl = if self.auto_watch { "Watch: ON" } else { "Watch: off" };
-                    let w_resp = pill(ui, watch_lbl, self.auto_watch, GREEN, 82.0)
+                    let w_resp = pill(ui, watch_lbl, self.auto_watch, GREEN, if tight_setup { 72.0 } else { 82.0 })
                         .on_hover_text("Auto-import NBC1 comp strings copied from NemBlitzBridge in WoW");
+                    leftmost_pill = leftmost_pill.min(w_resp.rect.left());
                     if w_resp.clicked() {
                         clear_focus(ui, w_resp.id);
                         self.auto_watch = !self.auto_watch;
                         self.save_prefs();
                     }
 
-                    let paste_resp = action_pill(ui, "Paste comp", true, 84.0)
+                    let paste_lbl = if tight_setup { "Paste" } else { "Paste comp" };
+                    let paste_resp = action_pill(ui, paste_lbl, true, if tight_setup { 50.0 } else { 84.0 })
                         .on_hover_text(format!("Import an NBC1 comp string from clipboard ({CMD_KEY_LABEL}+V)"));
+                    leftmost_pill = leftmost_pill.min(paste_resp.rect.left());
                     if paste_resp.clicked() {
                         clear_focus(ui, paste_resp.id);
                         self.try_import_clipboard(false);
                     }
 
                     if !self.match_view {
-                        let bridge_resp = bridge_top_pill(ui, &self.bridge_status, self.bridge_drawer_open);
+                        let bridge_resp = bridge_top_pill(
+                            ui,
+                            &self.bridge_status,
+                            self.bridge_drawer_open,
+                            self.bridge_banner_dismissed,
+                        );
+                        leftmost_pill = leftmost_pill.min(bridge_resp.rect.left());
                         if bridge_resp.clicked() {
                             clear_focus(ui, bridge_resp.id);
                             self.bridge_drawer_open = !self.bridge_drawer_open;
@@ -887,8 +1216,9 @@ impl BlitzApp {
                             }
                         }
 
-                        if let Some(pill_label) = self.updater.top_pill_label() {
+                        if let Some(pill_label) = update_pill {
                             let upd_resp = update_top_pill(ui, &pill_label, self.updater.drawer_open());
+                            leftmost_pill = leftmost_pill.min(upd_resp.rect.left());
                             if upd_resp.clicked() {
                                 clear_focus(ui, upd_resp.id);
                                 self.updater.toggle_drawer();
@@ -898,13 +1228,21 @@ impl BlitzApp {
                 }
             });
         });
+        #[cfg(test)]
+        {
+            self.last_top_bar_gap = (leftmost_pill.is_finite()).then_some(leftmost_pill - brand_right);
+        }
+        let _ = (brand_right, leftmost_pill);
     }
 
     // --------------------------------------------------------- bridge drawer
 
     fn bridge_drawer(&mut self, ui: &mut Ui) {
-        let installed = matches!(self.bridge_status, BridgeStatus::Installed { .. });
-        let border_col = if installed { BORDER } else { ACCENT_DIM };
+        let quiet_border = matches!(
+            self.bridge_status,
+            BridgeStatus::Installed { .. } | BridgeStatus::Newer { .. }
+        );
+        let border_col = if quiet_border { BORDER } else { ACCENT_DIM };
         Frame::new()
             .fill(CARD)
             .stroke(Stroke::new(1.0, border_col))
@@ -934,19 +1272,33 @@ impl BlitzApp {
                             }
                         }
 
-                        let (cta_label, accent_cta) = match &self.bridge_status {
-                            BridgeStatus::NotInstalled => ("Install addon", true),
-                            BridgeStatus::UpdateAvailable { .. } => ("Update addon", true),
-                            BridgeStatus::Installed { .. } => ("Reinstall", false),
-                        };
-                        let cta_resp = if accent_cta {
-                            bridge_primary_button(ui, cta_label)
-                        } else {
-                            bridge_secondary_button(ui, cta_label)
-                        };
-                        if cta_resp.clicked() {
-                            clear_focus(ui, cta_resp.id);
-                            self.install_bridge_addon();
+                        match &self.bridge_status {
+                            BridgeStatus::NotInstalled => {
+                                let cta_resp = bridge_primary_button(ui, "Install addon");
+                                if cta_resp.clicked() {
+                                    clear_focus(ui, cta_resp.id);
+                                    self.install_bridge_addon();
+                                }
+                            }
+                            BridgeStatus::UpdateAvailable { .. } => {
+                                let cta_resp = bridge_primary_button(ui, "Update addon");
+                                if cta_resp.clicked() {
+                                    clear_focus(ui, cta_resp.id);
+                                    self.install_bridge_addon();
+                                }
+                            }
+                            BridgeStatus::Installed { .. } => {
+                                let cta_resp = bridge_secondary_button(ui, "Reinstall");
+                                if cta_resp.clicked() {
+                                    clear_focus(ui, cta_resp.id);
+                                    self.install_bridge_addon();
+                                }
+                            }
+                            BridgeStatus::Newer { installed, bundled } => {
+                                bridge_disabled_button(ui, "Newer installed").on_hover_text(format!(
+                                    "Installed NemBlitzBridge v{installed} is newer than bundled v{bundled}. Downgrade disabled."
+                                ));
+                            }
                         }
 
                         let browse_resp = bridge_secondary_button(ui, "Browse WoW folder…")
@@ -1117,19 +1469,21 @@ impl BlitzApp {
                                 if let Some(summary) = &info.summary {
                                     let avail_w = (ui.available_width() - 4.0).max(0.0);
                                     if avail_w > 60.0 {
-                                        let (rect, _) = ui.allocate_exact_size(vec2(avail_w, 20.0), Sense::hover());
+                                        let (rect, resp) = ui.allocate_exact_size(vec2(avail_w, 20.0), Sense::hover());
                                         let mut job = LayoutJob::single_section(
                                             summary.clone(),
                                             egui::TextFormat::simple(font(12.0), TEXT_WEAK),
                                         );
                                         job.wrap.max_width = avail_w;
                                         job.wrap.max_rows = 1;
+                                        job.wrap.break_anywhere = true;
                                         let galley = ui.painter().layout_job(job);
                                         ui.painter().galley(
                                             egui::pos2(rect.left(), rect.center().y - galley.size().y * 0.5),
                                             galley,
                                             TEXT_WEAK,
                                         );
+                                        resp.on_hover_text(summary);
                                     }
                                 }
                             });
@@ -1379,7 +1733,7 @@ impl BlitzApp {
                     } else if count > 0 {
                         0.28
                     } else if disabled {
-                        0.09
+                        0.11
                     } else {
                         0.15
                     };
@@ -1405,8 +1759,8 @@ impl BlitzApp {
 
                     // 3px left-edge role accent bar; dimmed when roster is full so it doesn't overpower text.
                     let role_bar = match s.role {
-                        Role::Tank => Some(if disabled { mix(BG, ROLE_TANK, 0.35) } else { ROLE_TANK }),
-                        Role::Healer => Some(if disabled { mix(BG, ROLE_HEALER, 0.35) } else { ROLE_HEALER }),
+                        Role::Tank => Some(if disabled { mix(BG, ROLE_TANK, 0.50) } else { ROLE_TANK }),
+                        Role::Healer => Some(if disabled { mix(BG, ROLE_HEALER, 0.50) } else { ROLE_HEALER }),
                         _ => None,
                     };
                     if let Some(bar_col) = role_bar {
@@ -1419,7 +1773,7 @@ impl BlitzApp {
 
                     // Legible disabled contrast on dark classes (DK, DH, Shaman, Warlock).
                     let txt = if disabled {
-                        mix(BG, label_cc, 0.62)
+                        mix(BG, label_cc, 0.82)
                     } else if hovered || count > 0 {
                         Color32::WHITE
                     } else {
@@ -1516,6 +1870,14 @@ impl BlitzApp {
                 self.flash = None;
             } else {
                 ctx.request_repaint_after(Duration::from_secs_f64(left));
+            }
+        }
+        if let Some((_, _, created)) = &self.status_notice {
+            let elapsed = Instant::now().saturating_duration_since(*created);
+            if elapsed >= STATUS_NOTICE_DURATION {
+                self.status_notice = None;
+            } else {
+                ctx.request_repaint_after(STATUS_NOTICE_DURATION - elapsed);
             }
         }
 
@@ -1629,6 +1991,65 @@ impl BlitzApp {
         });
         ui.add_space(6.0);
 
+        if let Some((imp, _)) = self.pending_partial_import.as_ref() {
+            let incoming = imp.team.len();
+            let current = self.team.len();
+            let mut do_replace = false;
+            let mut do_dismiss = false;
+            ui.allocate_ui(vec2(header_w, 0.0), |ui| {
+                Frame::new()
+                    .fill(mix(CARD, ACCENT, 0.14))
+                    .stroke(Stroke::new(1.0, ACCENT))
+                    .corner_radius(CornerRadius::same(4))
+                    .inner_margin(Margin::symmetric(8, 4))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            let label = if header_w < 440.0 {
+                                format!("Watch skipped {incoming}/{MAX_TEAM} (have {current}/{MAX_TEAM})")
+                            } else {
+                                format!("Partial watch import ({incoming}/{MAX_TEAM}) skipped — keep current {current}/{MAX_TEAM}?")
+                            };
+                            ui.label(egui::RichText::new(label).font(font_bold(11.5)).color(TEXT));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                let dismiss_resp = bridge_dismiss_button(ui).on_hover_text("Keep current team");
+                                if dismiss_resp.clicked() {
+                                    clear_focus(ui, dismiss_resp.id);
+                                    do_dismiss = true;
+                                }
+                                let replace_resp = small_button_sized(ui, "Replace", true, 22.0).on_hover_text(
+                                    format!("Replace current roster with the {incoming}/{MAX_TEAM} import ({CMD_KEY_LABEL}+V also imports)"),
+                                );
+                                if replace_resp.clicked() {
+                                    clear_focus(ui, replace_resp.id);
+                                    do_replace = true;
+                                }
+                            });
+                        });
+                    });
+            });
+            ui.add_space(4.0);
+            if do_replace && let Some((pending_imp, pending_raw)) = self.pending_partial_import.take() {
+                self.apply_bridge_import(pending_imp, &pending_raw);
+            } else if do_dismiss {
+                self.pending_partial_import = None;
+            }
+        }
+
+        if let Some((msg, is_err, _)) = &self.status_notice {
+            let col = if *is_err { HORDE } else { ACCENT };
+            Frame::new()
+                .fill(mix(CARD, col, 0.14))
+                .stroke(Stroke::new(1.0, col))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(Margin::symmetric(8, 3))
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new(msg).font(font_bold(11.5)).color(TEXT));
+                });
+            ui.add_space(4.0);
+        }
+
         // Apply any side change or reset from the header immediately so cards and same-frame
         // keyboard shortcuts never read a stale plan.
         self.rebuild_if_dirty();
@@ -1667,7 +2088,7 @@ impl BlitzApp {
 
         if two_col {
             let gap = 16.0;
-            let left_w = ((avail_w - gap) * 0.54).floor();
+            let left_w = ((avail_w - gap) * 0.48).floor();
             let right_w = (avail_w - gap - left_w).floor();
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
@@ -1680,36 +2101,72 @@ impl BlitzApp {
                     if reset_scroll_now {
                         sa = sa.vertical_scroll_offset(0.0);
                     }
-                    sa.show(ui, |ui| {
+                    let sa_out = sa.show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 6.0;
                         for (s_idx, sec) in self.plan.sections.iter().take(2).enumerate() {
                             if s_idx > 0 {
                                 ui.add_space(4.0);
                             }
-                            self.render_section(ui, sec, next, scroll_next, allow_collapse, None, 2, false, &mut clicked);
+                            self.render_section(
+                                ui,
+                                sec,
+                                SectionRenderOpts {
+                                    next,
+                                    scroll_next,
+                                    allow_collapse,
+                                    dense_quick_h: Some(28.0),
+                                    quick_cols: 2,
+                                    compact_cards: false,
+                                    align_header_to_button: s_idx == 0,
+                                },
+                                &mut clicked,
+                            );
                         }
                         ui.add_space(10.0);
                     });
+                    if sa_out.content_size.y > sa_out.inner_rect.height() + 2.0
+                        && sa_out.state.clamped_offset().y + sa_out.inner_rect.height() < sa_out.content_size.y - 2.0
+                    {
+                        paint_bottom_scroll_fade(ui.painter(), sa_out.inner_rect);
+                    }
                 });
 
                 // Right column: Quick calls pinned at top + Rules & mid-game scrolling cleanly below.
                 ui.allocate_ui_with_layout(vec2(right_w, ui.available_height()), Layout::top_down(Align::Min), |ui| {
-                    if let Some(quick) = self.plan.sections.get(3) {
-                        // Single label with LayoutJob matches section_title height to the pixel (0px offset vs PRE-GATE).
-                        let mut qjob = LayoutJob::default();
-                        let mut title_fmt = egui::TextFormat::simple(font_bold(11.5), TEXT_WEAK);
-                        title_fmt.extra_letter_spacing = 1.1;
-                        qjob.append("QUICK CALLS", 0.0, title_fmt);
-                        qjob.append(
-                            &format!("   keys 1–{max_quick_key} (focused) · repeatable"),
-                            0.0,
-                            egui::TextFormat::simple(font(11.0), TEXT_DIM),
-                        );
-                        ui.label(qjob);
+                    if self.plan.sections.len() > 3 {
+                        ui.horizontal(|ui| {
+                            let mut qjob = LayoutJob::default();
+                            let mut title_fmt = egui::TextFormat::simple(font_bold(11.5), TEXT_WEAK);
+                            title_fmt.extra_letter_spacing = 1.1;
+                            qjob.append("QUICK CALLS", 0.0, title_fmt);
+                            qjob.append(
+                                &format!("   keys 1–{max_quick_key} (focused) · repeatable"),
+                                0.0,
+                                egui::TextFormat::simple(font(11.0), TEXT_DIM),
+                            );
+                            ui.label(qjob);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let custom_lbl = if self.custom_editor_open { "Done" } else { "Custom" };
+                                let c_resp = small_button(ui, custom_lbl, true).on_hover_text(
+                                    "Add or remove up to 4 personal quick calls (Shift+1–4 triggers custom calls)",
+                                );
+                                if c_resp.clicked() {
+                                    clear_focus(ui, c_resp.id);
+                                    self.custom_editor_open = !self.custom_editor_open;
+                                }
+                            });
+                        });
                         section_rule(ui);
-                        let q_cols = if right_w >= 680.0 { 3 } else { 2 };
-                        let right_dense = (ui.available_height() < 560.0).then_some(26.0);
-                        self.render_quick_grid(ui, quick, right_dense, q_cols, &mut clicked);
+                        if self.custom_editor_open {
+                            self.render_custom_quick_editor(ui, right_w);
+                            self.rebuild_if_dirty();
+                            ui.add_space(4.0);
+                        }
+                        if let Some(quick) = self.plan.sections.get(3) {
+                            let q_cols = if right_w >= 680.0 { 3 } else { 2 };
+                            let right_dense = if ui.available_height() < 560.0 { 26.0 } else { 28.0 };
+                            self.render_quick_grid(ui, quick, right_dense, q_cols, &mut clicked);
+                        }
                         ui.add_space(8.0);
                     }
                     let mut sa = egui::ScrollArea::vertical()
@@ -1719,13 +2176,31 @@ impl BlitzApp {
                     if reset_scroll_now {
                         sa = sa.vertical_scroll_offset(0.0);
                     }
-                    sa.show(ui, |ui| {
+                    let sa_out = sa.show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 6.0;
                         if let Some(mid) = self.plan.sections.get(2) {
-                            self.render_section(ui, mid, next, scroll_next, allow_collapse, None, 2, false, &mut clicked);
+                            self.render_section(
+                                ui,
+                                mid,
+                                SectionRenderOpts {
+                                    next,
+                                    scroll_next,
+                                    allow_collapse,
+                                    dense_quick_h: Some(28.0),
+                                    quick_cols: 2,
+                                    compact_cards: false,
+                                    align_header_to_button: false,
+                                },
+                                &mut clicked,
+                            );
                         }
                         ui.add_space(10.0);
                     });
+                    if sa_out.content_size.y > sa_out.inner_rect.height() + 2.0
+                        && sa_out.state.clamped_offset().y + sa_out.inner_rect.height() < sa_out.content_size.y - 2.0
+                    {
+                        paint_bottom_scroll_fade(ui.painter(), sa_out.inner_rect);
+                    }
                 });
             });
         } else {
@@ -1743,13 +2218,30 @@ impl BlitzApp {
                 .plan
                 .sections
                 .get(3)
-                .map(|q| self.measure_quick_grid_height(ui, q, dock_w, dock_cols, Some(dense_row_h), dock_row_gap))
+                .map(|q| self.measure_quick_grid_height(q, dock_cols, dense_row_h, dock_row_gap))
                 .unwrap_or(0.0);
-            let dock_chrome = 36.0;
+            let editor_h = if self.quick_dock_open && self.custom_editor_open {
+                let chip_rows = if self.custom_quick.is_empty() {
+                    0.0
+                } else if self.custom_quick.len() > 2 && dock_w < 460.0 {
+                    60.0
+                } else {
+                    30.0
+                };
+                32.0 + chip_rows
+            } else {
+                0.0
+            };
+            let dock_btn_h = if compact_cards { 21.0 } else { 25.0 };
+            let dock_chrome = if compact_cards { 30.0 } else { 36.0 };
             let sep_h = if compact_cards { 15.0 } else { 19.0 };
-            let max_dock_h = (total_h * 0.56).max(162.0);
+            let max_dock_h = if self.custom_editor_open {
+                (total_h * 0.66).max(196.0).min((total_h - sep_h - 110.0).max(162.0))
+            } else {
+                (total_h * 0.56).max(162.0)
+            };
             let dock_h = if self.quick_dock_open {
-                (dock_chrome + measured_grid_h + 4.0).min(max_dock_h)
+                (dock_chrome + editor_h + measured_grid_h + 4.0).min(max_dock_h)
             } else {
                 34.0
             };
@@ -1775,18 +2267,43 @@ impl BlitzApp {
                 if reset_scroll_top {
                     sa = sa.vertical_scroll_offset(0.0);
                 }
-                sa.show(ui, |ui| {
+                let sa_out = sa.show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = if compact_cards { 4.0 } else if medium_match { 4.5 } else { 6.0 };
                     for (pos, idx) in top_order.into_iter().enumerate() {
                         if let Some(sec) = self.plan.sections.get(idx) {
                             if pos > 0 {
                                 ui.add_space(if compact_cards || medium_match { 2.0 } else { 4.0 });
                             }
-                            self.render_section(ui, sec, next, scroll_next, allow_collapse, Some(dense_row_h), dock_cols, compact_cards || medium_match, &mut clicked);
+                            self.render_section(
+                                ui,
+                                sec,
+                                SectionRenderOpts {
+                                    next,
+                                    scroll_next,
+                                    allow_collapse,
+                                    dense_quick_h: Some(dense_row_h),
+                                    quick_cols: dock_cols,
+                                    compact_cards: compact_cards || medium_match,
+                                    align_header_to_button: false,
+                                },
+                                &mut clicked,
+                            );
                         }
                     }
                     ui.add_space(6.0);
                 });
+                if sa_out.content_size.y > sa_out.inner_rect.height() + 2.0
+                    && sa_out.state.clamped_offset().y + sa_out.inner_rect.height() < sa_out.content_size.y - 2.0
+                {
+                    let fade_rect = Rect::from_min_max(
+                        sa_out.inner_rect.min,
+                        egui::pos2(
+                            (sa_out.inner_rect.left() + dock_w).min(sa_out.inner_rect.right()),
+                            sa_out.inner_rect.bottom(),
+                        ),
+                    );
+                    paint_bottom_scroll_fade(ui.painter(), fade_rect);
+                }
             });
 
             ui.scope(|ui| {
@@ -1799,89 +2316,61 @@ impl BlitzApp {
             });
 
             ui.allocate_ui_with_layout(vec2(dock_w, ui.available_height()), Layout::top_down(Align::Min), |ui| {
-                ui.spacing_mut().item_spacing.y = 5.0;
-                ui.horizontal(|ui| {
-                    section_title_inline(ui, "QUICK CALLS");
-                    ui.add_space(6.0);
-                    if !self.quick_dock_open && let Some(lbl) = self.quick_flash_label() {
-                        ui.label(egui::RichText::new(format!("Copied: {lbl}")).font(font_bold(11.0)).color(GREEN));
-                    } else if !self.quick_dock_open
-                        && let Some(lbl) = self.active_quick_last_label()
-                    {
-                        ui.label(
-                            egui::RichText::new(format!("Last: {lbl}"))
-                                .font(font(11.0))
-                                .color(mix(TEXT_WEAK, GREEN, 0.75)),
-                        );
-                    } else {
-                        let hint = if dock_w < 380.0 {
-                            format!("keys 1–{max_quick_key} · focused")
+                ui.spacing_mut().item_spacing.y = if compact_cards { 4.0 } else { 5.0 };
+                ui.scope(|ui| {
+                    ui.spacing_mut().interact_size.y = dock_btn_h;
+                    ui.horizontal(|ui| {
+                        section_title_inline(ui, "QUICK CALLS");
+                        ui.add_space(6.0);
+                        if !self.quick_dock_open && let Some(lbl) = self.quick_flash_label() {
+                            let shown = if dock_w < 340.0 { truncate_chars(lbl, 14) } else { lbl.to_string() };
+                            ui.label(egui::RichText::new(format!("Copied: {shown}")).font(font_bold(11.0)).color(GREEN))
+                                .on_hover_text(lbl);
+                        } else if !self.quick_dock_open
+                            && let Some(lbl) = self.active_quick_last_label()
+                        {
+                            let shown = if dock_w < 340.0 { truncate_chars(lbl, 14) } else { lbl.to_string() };
+                            ui.label(
+                                egui::RichText::new(format!("Last: {shown}"))
+                                    .font(font(11.0))
+                                    .color(mix(TEXT_WEAK, GREEN, 0.75)),
+                            )
+                            .on_hover_text(lbl);
                         } else {
-                            format!("keys 1–{max_quick_key} (focused) · repeatable")
-                        };
-                        ui.label(egui::RichText::new(hint).font(font(11.0)).color(TEXT_DIM));
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let toggle_lbl = if self.quick_dock_open { "Hide" } else { "Show" };
-                        let resp = small_button(ui, toggle_lbl, true);
-                        if resp.clicked() {
-                            clear_focus(ui, resp.id);
-                            self.quick_dock_open = !self.quick_dock_open;
+                            let hint = if dock_w < 340.0 {
+                                format!("keys 1–{max_quick_key}")
+                            } else if dock_w < 380.0 {
+                                format!("keys 1–{max_quick_key} · focused")
+                            } else {
+                                format!("keys 1–{max_quick_key} (focused) · repeatable")
+                            };
+                            ui.label(egui::RichText::new(hint).font(font(11.0)).color(TEXT_DIM));
                         }
-                        let custom_lbl = if self.custom_editor_open { "Done" } else { "Custom" };
-                        let c_resp = small_button(ui, custom_lbl, true)
-                            .on_hover_text("Add or remove up to 4 personal quick calls (saved automatically)");
-                        if c_resp.clicked() {
-                            clear_focus(ui, c_resp.id);
-                            self.custom_editor_open = !self.custom_editor_open;
-                            if self.custom_editor_open {
-                                self.quick_dock_open = true;
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let toggle_lbl = if self.quick_dock_open { "Hide" } else { "Show" };
+                            let resp = small_button_sized(ui, toggle_lbl, true, dock_btn_h);
+                            if resp.clicked() {
+                                clear_focus(ui, resp.id);
+                                self.quick_dock_open = !self.quick_dock_open;
                             }
-                        }
+                            let custom_lbl = if self.custom_editor_open { "Done" } else { "Custom" };
+                            let c_resp = small_button_sized(ui, custom_lbl, true, dock_btn_h).on_hover_text(
+                                "Add or remove up to 4 personal quick calls (Shift+1–4 triggers custom calls)",
+                            );
+                            if c_resp.clicked() {
+                                clear_focus(ui, c_resp.id);
+                                self.custom_editor_open = !self.custom_editor_open;
+                                if self.custom_editor_open {
+                                    self.quick_dock_open = true;
+                                }
+                            }
+                        });
                     });
                 });
 
                 if self.quick_dock_open && self.custom_editor_open {
-                    let mut remove_custom: Option<usize> = None;
-                    let mut add_custom = false;
-                    ui.horizontal(|ui| {
-                        let can_add = self.custom_quick.len() < MAX_CUSTOM_QUICK;
-                        let te = egui::TextEdit::singleline(&mut self.custom_draft)
-                            .hint_text(if can_add { "Add custom quick call..." } else { "Max 4 custom calls reached" })
-                            .desired_width((dock_w - 64.0).max(120.0));
-                        let resp = ui.add_enabled(can_add, te);
-                        if can_add && resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                            add_custom = true;
-                        }
-                        if small_button(ui, "Add", can_add && !sanitize(&self.custom_draft).is_empty()).clicked() {
-                            add_custom = true;
-                        }
-                    });
-                    if !self.custom_quick.is_empty() {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                            for (idx, q) in self.custom_quick.iter().enumerate() {
-                                let short = if q.len() > 26 { format!("{}... ×", &q[..23]) } else { format!("{q} ×") };
-                                if small_button(ui, &short, true).on_hover_text(q).clicked() {
-                                    remove_custom = Some(idx);
-                                }
-                            }
-                        });
-                    }
-                    if add_custom && self.custom_quick.len() < MAX_CUSTOM_QUICK {
-                        let clean = sanitize(&self.custom_draft);
-                        if !clean.is_empty() {
-                            self.custom_quick.push(clean);
-                            self.custom_draft.clear();
-                            self.save_prefs();
-                            self.dirty = true;
-                        }
-                    }
-                    if let Some(idx) = remove_custom {
-                        self.custom_quick.remove(idx);
-                        self.save_prefs();
-                        self.dirty = true;
-                    }
+                    self.render_custom_quick_editor(ui, dock_w);
+                    self.rebuild_if_dirty();
                 }
 
                 if self.quick_dock_open && let Some(quick) = self.plan.sections.get(3) {
@@ -1891,7 +2380,7 @@ impl BlitzApp {
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = dock_row_gap;
-                            self.render_quick_grid(ui, quick, Some(dense_row_h), dock_cols, &mut clicked);
+                            self.render_quick_grid(ui, quick, dense_row_h, dock_cols, &mut clicked);
                         });
                 }
             });
@@ -1900,14 +2389,22 @@ impl BlitzApp {
         // Keyboard shortcuts: non-repeating, guarded against text input and focused widgets.
         let text_editing = ctx.egui_wants_keyboard_input();
         let any_widget_focused = self.had_focus_at_frame_start || ctx.memory(|m| m.focused().is_some());
-        let (key_copy, quick_num) = if text_editing {
-            (false, None)
+        let (key_copy, quick_num, custom_slot) = if text_editing {
+            (false, None, None)
         } else {
             ctx.input(|inp| {
                 let mut copy_next = false;
                 let mut num: Option<usize> = None;
+                let mut custom: Option<usize> = None;
                 for ev in &inp.events {
-                    if let Event::Key { key, pressed: true, repeat: false, modifiers, .. } = ev {
+                    if let Event::Key {
+                        key,
+                        physical_key,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    } = ev
+                    {
                         if !modifiers.any() {
                             match key {
                                 Key::Space | Key::Enter if !any_widget_focused => copy_next = true,
@@ -1922,24 +2419,27 @@ impl BlitzApp {
                                 Key::Num9 => num = Some(8),
                                 _ => {}
                             }
+                        } else if modifiers.shift && !modifiers.command && !modifiers.alt {
+                            match physical_key.unwrap_or(*key) {
+                                Key::Num1 => custom = Some(0),
+                                Key::Num2 => custom = Some(1),
+                                Key::Num3 => custom = Some(2),
+                                Key::Num4 => custom = Some(3),
+                                _ => {}
+                            }
                         }
                     }
                 }
-                (copy_next, num)
+                (copy_next, num, custom)
             })
         };
 
         if let Some((i, from_pointer)) = clicked {
-            let repeat = if from_pointer && let Some(pos) = ctx.input(|inp| inp.pointer.interact_pos()) {
-                let is_rep = !self.plan.lines[i].repeatable
-                    && self.last_card_click.is_some_and(|(t, p)| now - t < 0.5 && p.distance(pos) < 4.0);
-                self.last_card_click = Some((now, pos));
-                is_rep
-            } else {
-                false
-            };
-            if !repeat {
-                self.copy(&ctx, i, !from_pointer);
+            let pos = if from_pointer { ctx.input(|inp| inp.pointer.interact_pos()) } else { None };
+            self.handle_card_click(&ctx, i, from_pointer, pos, now);
+        } else if let Some(c_slot) = custom_slot {
+            if let Some(target) = self.custom_quick_line_index(c_slot) {
+                self.copy(&ctx, target, true);
             }
         } else if let Some(q_idx) = quick_num {
             if let Some(quick_sec) = self.plan.sections.get(3) {
@@ -1950,6 +2450,57 @@ impl BlitzApp {
             }
         } else if key_copy && let Some(i) = next {
             self.copy(&ctx, i, true);
+        }
+    }
+
+    fn render_custom_quick_editor(&mut self, ui: &mut Ui, avail_w: f32) {
+        #[cfg(test)]
+        {
+            self.last_custom_editor_rendered = true;
+        }
+        let mut remove_custom: Option<usize> = None;
+        let mut add_custom = false;
+        ui.horizontal(|ui| {
+            let can_add = self.custom_quick.len() < MAX_CUSTOM_QUICK;
+            let te = egui::TextEdit::singleline(&mut self.custom_draft)
+                .hint_text(if can_add {
+                    "Add custom quick call..."
+                } else {
+                    "Max 4 custom calls reached"
+                })
+                .desired_width((avail_w - 64.0).max(120.0));
+            let resp = ui.add_enabled(can_add, te);
+            if can_add && resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                add_custom = true;
+            }
+            if small_button(ui, "Add", can_add && !sanitize(&self.custom_draft).is_empty()).clicked() {
+                add_custom = true;
+            }
+        });
+        if !self.custom_quick.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                for (idx, q) in self.custom_quick.iter().enumerate() {
+                    let short = format!("{} ×", truncate_chars(q, 24));
+                    if small_button(ui, &short, true).on_hover_text(q).clicked() {
+                        remove_custom = Some(idx);
+                    }
+                }
+            });
+        }
+        if add_custom && self.custom_quick.len() < MAX_CUSTOM_QUICK {
+            let clean = sanitize(&self.custom_draft);
+            if !clean.is_empty() {
+                self.custom_quick.push(clean);
+                self.custom_draft.clear();
+                self.save_prefs();
+                self.dirty = true;
+            }
+        }
+        if let Some(idx) = remove_custom {
+            self.custom_quick.remove(idx);
+            self.save_prefs();
+            self.dirty = true;
         }
     }
 
@@ -1965,6 +2516,7 @@ impl BlitzApp {
                     if self.side != side {
                         self.push_undo_labeled("side change", true, false);
                         self.side = side;
+                        self.pending_partial_import = None;
                         self.clear_copied_state();
                         self.dirty = true;
                     }
@@ -1979,15 +2531,18 @@ impl BlitzApp {
         &self,
         ui: &mut Ui,
         sec: &ViewSection,
-        next: Option<usize>,
-        scroll_next: Option<bool>,
-        allow_collapse: bool,
-        dense_quick_h: Option<f32>,
-        quick_cols: usize,
-        compact_cards: bool,
+        opts: SectionRenderOpts,
         clicked: &mut Option<(usize, bool)>,
     ) {
-        section_title(ui, &sec.title.to_ascii_uppercase());
+        if opts.align_header_to_button {
+            ui.horizontal(|ui| {
+                section_title_inline(ui, &sec.title.to_ascii_uppercase());
+                let _ = ui.allocate_exact_size(vec2(1.0, 25.0), Sense::hover());
+            });
+            section_rule(ui);
+        } else {
+            section_title(ui, &sec.title.to_ascii_uppercase());
+        }
         if let Some(note) = sec.note {
             let msg = if self.match_view {
                 if ui.available_width() < 720.0 {
@@ -2002,15 +2557,21 @@ impl BlitzApp {
             return;
         }
         if sec.is_quick {
-            self.render_quick_grid(ui, sec, dense_quick_h, quick_cols, clicked);
+            self.render_quick_grid(ui, sec, opts.dense_quick_h.unwrap_or(28.0), opts.quick_cols, clicked);
         } else {
             for i in sec.lines.clone() {
                 let line = &self.plan.lines[i];
                 let flashing = self.is_flashing(&line.body);
                 let in_clipboard = self.last_clipboard.as_ref().is_some_and(|(t, ..)| t == &line.text);
-                let is_next = next == Some(i);
-                let state = CardState { copied: self.copied[i], flashing, in_clipboard, next: is_next, compact: compact_cards };
-                let resp = if (allow_collapse || !self.held_open.contains(&line.body))
+                let is_next = opts.next == Some(i);
+                let state = CardState {
+                    copied: self.copied[i],
+                    flashing,
+                    in_clipboard,
+                    next: is_next,
+                    compact: opts.compact_cards,
+                };
+                let resp = if (opts.allow_collapse || !self.held_open.contains(&line.body))
                     && state.copied
                     && !state.flashing
                     && !state.next
@@ -2019,7 +2580,7 @@ impl BlitzApp {
                 } else {
                     card(ui, line, state)
                 };
-                if is_next && let Some(from_kb) = scroll_next {
+                if is_next && let Some(from_kb) = opts.scroll_next {
                     resp.scroll_to_me(if from_kb { Some(Align::TOP) } else { None });
                 }
                 if resp.clicked() {
@@ -2032,45 +2593,24 @@ impl BlitzApp {
 
     fn measure_quick_grid_height(
         &self,
-        ui: &Ui,
         sec: &ViewSection,
-        avail_w: f32,
         cols: usize,
-        dense_h: Option<f32>,
+        row_h: f32,
         row_gap: f32,
     ) -> f32 {
-        let ids: Vec<usize> = sec.lines.clone().collect();
-        if ids.is_empty() {
+        let count = sec.lines.len();
+        if count == 0 {
             return 0.0;
         }
-        let gap = 6.0;
-        let tile_w = ((avail_w - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(130.0);
-        let mut total = 0.0f32;
-        for (idx, row) in ids.chunks(cols).enumerate() {
-            let row_h = if let Some(dh) = dense_h {
-                dh
-            } else {
-                let mut h = 44.0f32;
-                for &i in row {
-                    let line = &self.plan.lines[i];
-                    let g = ui.painter().layout(line.body.clone(), font(12.5), TEXT, tile_w - 18.0);
-                    h = h.max(7.0 + 16.0 + 3.0 + g.size().y + 7.0);
-                }
-                h
-            };
-            if idx > 0 {
-                total += row_gap;
-            }
-            total += row_h;
-        }
-        total
+        let rows = count.div_ceil(cols);
+        rows as f32 * row_h + rows.saturating_sub(1) as f32 * row_gap
     }
 
     fn render_quick_grid(
         &self,
         ui: &mut Ui,
         sec: &ViewSection,
-        dense_h: Option<f32>,
+        row_h: f32,
         cols: usize,
         clicked: &mut Option<(usize, bool)>,
     ) {
@@ -2078,17 +2618,6 @@ impl BlitzApp {
         let gap = 6.0;
         let tile_w = ((ui.available_width() - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(130.0);
         for (row_idx, row) in ids.chunks(cols).enumerate() {
-            let row_h = if let Some(dh) = dense_h {
-                dh
-            } else {
-                let mut h = 44.0f32;
-                for &i in row {
-                    let line = &self.plan.lines[i];
-                    let g = ui.painter().layout(line.body.clone(), font(12.5), TEXT, tile_w - 18.0);
-                    h = h.max(7.0 + 16.0 + 3.0 + g.size().y + 7.0);
-                }
-                h
-            };
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 for (col_idx, &i) in row.iter().enumerate() {
@@ -2096,12 +2625,20 @@ impl BlitzApp {
                     let flashing = self.is_flashing(&line.body);
                     let last_copied = self.last_clipboard.as_ref().is_some_and(|(t, ..)| t == &line.text);
                     let num = row_idx * cols + col_idx + 1;
-                    let hotkey = (num <= 9).then_some(num);
-                    let resp = if dense_h.is_some() {
-                        quick_tile_dense(ui, line, tile_w, row_h, flashing, last_copied, hotkey)
+                    let key_badge = if num <= 9 {
+                        Some(format!("{num}"))
                     } else {
-                        quick_tile(ui, line, tile_w, row_h, flashing, last_copied, hotkey)
+                        line.custom_slot.map(|slot| format!("S{}", slot + 1))
                     };
+                    let resp = quick_tile_dense(
+                        ui,
+                        line,
+                        tile_w,
+                        row_h,
+                        flashing,
+                        last_copied,
+                        key_badge.as_deref(),
+                    );
                     if resp.clicked() {
                         clear_focus(ui, resp.id);
                         *clicked = Some((i, resp.clicked_by(egui::PointerButton::Primary)));
@@ -2114,6 +2651,10 @@ impl BlitzApp {
 
 impl BlitzApp {
     fn render_frame(&mut self, ui: &mut Ui) -> (Option<Rect>, Option<Rect>, Rect) {
+        #[cfg(test)]
+        {
+            self.last_custom_editor_rendered = false;
+        }
         // Snapshot widget focus before any panel button can clear focus on Space/Enter activation.
         self.had_focus_at_frame_start = ui.ctx().memory(|m| m.focused().is_some());
 
@@ -2130,7 +2671,9 @@ impl BlitzApp {
             ui.ctx().send_viewport_cmd(ViewportCommand::MinInnerSize(min_sz));
         }
 
-        // Persist Match view size dynamically when user resizes and releases mouse.
+        // Persist Match view size dynamically, debounced ~500ms after the last size change.
+        let now_instant = Instant::now();
+        self.flush_pending_match_size_save(now_instant);
         if self.match_view && self.persist_prefs {
             let (maximized, cur_sz, pointer_down) = ui.ctx().input(|i| {
                 (
@@ -2146,22 +2689,13 @@ impl BlitzApp {
                 } else {
                     let unzoomed = sz * self.zoom;
                     let clamped = vec2(unzoomed.x.clamp(MATCH_MIN_SIZE.x, 1200.0), unzoomed.y.clamp(MATCH_MIN_SIZE.y, 1200.0));
-                    if (clamped.x - self.saved_match_size.x).abs() > 4.0 || (clamped.y - self.saved_match_size.y).abs() > 4.0 {
-                        self.saved_match_size = clamped;
-                        self.save_prefs();
-                    }
+                    self.schedule_match_size_save(clamped, now_instant);
                 }
             }
         }
-
-        // Periodic clipboard auto-watch for NBC1 strings copied from NemBlitzBridge.
-        if self.auto_watch && self.persist_prefs {
-            let now = ui.ctx().input(|i| i.time);
-            if now - self.last_clip_poll >= 0.7 {
-                self.last_clip_poll = now;
-                self.try_import_clipboard(true);
-            }
-            ui.ctx().request_repaint_after(Duration::from_millis(700));
+        if let Some(since) = self.pending_match_size_save {
+            let rem = MATCH_SIZE_SAVE_DEBOUNCE.saturating_sub(now_instant.saturating_duration_since(since));
+            ui.ctx().request_repaint_after(rem.max(Duration::from_millis(16)));
         }
 
         // Global hotkeys: Ctrl+Z undo, Ctrl+N new match, Ctrl+V paste comp, M match view, Ctrl+/-/0 zoom.
@@ -2314,9 +2848,30 @@ impl BlitzApp {
 }
 
 impl eframe::App for BlitzApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let now = Instant::now();
+        self.poll_auto_watch(ctx, now);
+        self.flush_pending_match_size_save(now);
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let _ = self.render_frame(ui);
     }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.flush_pending_match_size_save_now();
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SectionRenderOpts {
+    next: Option<usize>,
+    scroll_next: Option<bool>,
+    allow_collapse: bool,
+    dense_quick_h: Option<f32>,
+    quick_cols: usize,
+    compact_cards: bool,
+    align_header_to_button: bool,
 }
 
 // ------------------------------------------------------------------ widgets
@@ -2508,79 +3063,7 @@ fn compact_copied_card(ui: &mut Ui, line: &Line, in_clipboard: bool) -> egui::Re
     resp
 }
 
-fn quick_tile(
-    ui: &mut Ui,
-    line: &Line,
-    width: f32,
-    height: f32,
-    flashing: bool,
-    last_copied: bool,
-    hotkey: Option<usize>,
-) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
-    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-    let p = ui.painter();
-    let r = CornerRadius::same(theme::RADIUS);
-
-    let fill = if flashing {
-        mix(CARD, GREEN, 0.16)
-    } else if resp.hovered() {
-        CARD_HOVER
-    } else {
-        CARD
-    };
-    p.rect_filled(rect, r, fill);
-    let stroke = if flashing {
-        Stroke::new(2.0, GREEN)
-    } else if resp.has_focus() {
-        Stroke::new(1.5, Color32::WHITE)
-    } else if resp.hovered() {
-        Stroke::new(1.5, ACCENT)
-    } else if last_copied {
-        Stroke::new(1.2, mix(BORDER, GREEN, 0.65))
-    } else {
-        Stroke::new(1.0, BORDER)
-    };
-    p.rect_stroke(rect, r, stroke, StrokeKind::Inside);
-
-    let pad = 9.0;
-    let top = rect.top() + pad - 2.0;
-    let mut label_x = rect.left() + pad;
-    if let Some(n) = hotkey {
-        let key_rect = Rect::from_min_size(egui::pos2(label_x, top - 0.5), vec2(15.0, 15.0));
-        p.rect_filled(key_rect, CornerRadius::same(3), BG_SIDE);
-        let key_col = if flashing || last_copied { GREEN } else if resp.hovered() { ACCENT } else { BORDER };
-        let num_col = if flashing || last_copied { GREEN } else if resp.hovered() { ACCENT } else { TEXT_WEAK };
-        p.rect_stroke(key_rect, CornerRadius::same(3), Stroke::new(1.0, key_col), StrokeKind::Inside);
-        p.text(key_rect.center(), Align2::CENTER_CENTER, format!("{n}"), font_bold(10.0), num_col);
-        label_x = key_rect.right() + 6.0;
-    }
-
-    let label_col = if flashing { GREEN } else if resp.hovered() { ACCENT } else { TEXT_WEAK };
-    // In 2-line mode, show the concise left segment before " - " as the uppercase header tag
-    // so it scans cleanly above the full action body without repeating it.
-    let header_tag = line.label.split(" - ").next().unwrap_or(line.label);
-    let status_w = if flashing { 46.0 } else if last_copied { 36.0 } else { 0.0 };
-    let header_max_w = (rect.right() - pad - label_x - status_w).max(20.0);
-    let mut header_job = LayoutJob::single_section(
-        header_tag.to_ascii_uppercase(),
-        egui::TextFormat::simple(font_bold(10.5), label_col),
-    );
-    header_job.wrap.max_width = header_max_w;
-    header_job.wrap.max_rows = 1;
-    let header_g = p.layout_job(header_job);
-    p.galley(egui::pos2(label_x, top), header_g, label_col);
-    if flashing {
-        p.text(egui::pos2(rect.right() - pad, top), Align2::RIGHT_TOP, "COPIED", font_bold(10.0), GREEN);
-    } else if last_copied {
-        p.text(egui::pos2(rect.right() - pad, top), Align2::RIGHT_TOP, "LAST", font_bold(10.0), GREEN);
-    }
-    let galley = p.layout(line.body.clone(), font(12.5), TEXT, width - pad * 2.0);
-    p.galley(egui::pos2(rect.left() + pad, top + 16.5), galley, TEXT);
-    resp
-}
-
-/// Dense 1-line Quick Call tile for compact viewports (960x620 and 420x480): `[1] Inc DR - need 2`.
+/// 1-line Quick Call tile across all viewports: `[1] Inc DR - need 2` (or `[S1]` for overflow custom slots).
 fn quick_tile_dense(
     ui: &mut Ui,
     line: &Line,
@@ -2588,7 +3071,7 @@ fn quick_tile_dense(
     height: f32,
     flashing: bool,
     last_copied: bool,
-    hotkey: Option<usize>,
+    key_badge: Option<&str>,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(&line.text);
@@ -2618,29 +3101,33 @@ fn quick_tile_dense(
 
     let pad = 7.0;
     let mut x = rect.left() + pad;
-    if let Some(n) = hotkey {
-        let key_rect = Rect::from_min_size(egui::pos2(x, rect.center().y - 8.0), vec2(16.0, 16.0));
+    if let Some(badge) = key_badge {
+        let key_w = if badge.len() > 1 { 20.0 } else { 16.0 };
+        let key_rect = Rect::from_min_size(egui::pos2(x, rect.center().y - 8.0), vec2(key_w, 16.0));
         p.rect_filled(key_rect, CornerRadius::same(3), BG_SIDE);
         let key_col = if flashing || last_copied { GREEN } else if resp.hovered() { ACCENT } else { BORDER };
         let num_col = if flashing || last_copied { GREEN } else if resp.hovered() { ACCENT } else { TEXT_WEAK };
         p.rect_stroke(key_rect, CornerRadius::same(3), Stroke::new(1.0, key_col), StrokeKind::Inside);
-        p.text(key_rect.center(), Align2::CENTER_CENTER, format!("{n}"), font_bold(11.0), num_col);
+        let badge_font = if badge.len() > 1 { font_bold(9.5) } else { font_bold(11.0) };
+        p.text(key_rect.center(), Align2::CENTER_CENTER, badge, badge_font, num_col);
         x = key_rect.right() + 6.0;
     }
 
     let right_badge_w = if last_copied && !flashing { 12.0 } else { 0.0 };
     let max_w = (rect.right() - pad - right_badge_w - x).max(20.0);
     let col = if flashing { GREEN } else { TEXT };
+    let display_label = line.dense_label();
     // Uniform semibold action labels across every dense tile (full /bg message stays in tooltip & clipboard).
     // Step down font size if a long label would otherwise truncate when the last-copied dot is shown.
-    let mut g = p.layout_no_wrap(line.label.to_string(), font_bold(11.5), col);
+    let mut g = p.layout_no_wrap(display_label.to_string(), font_bold(11.5), col);
     if g.size().x > max_w {
-        g = p.layout_no_wrap(line.label.to_string(), font_bold(10.5), col);
+        g = p.layout_no_wrap(display_label.to_string(), font_bold(10.5), col);
     }
     if g.size().x > max_w {
-        let mut job = LayoutJob::single_section(line.label.to_string(), egui::TextFormat::simple(font_bold(9.8), col));
+        let mut job = LayoutJob::single_section(display_label.to_string(), egui::TextFormat::simple(font_bold(9.8), col));
         job.wrap.max_width = max_w;
         job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
         g = p.layout_job(job);
     }
     p.galley(egui::pos2(x, rect.center().y - g.size().y * 0.5), g, col);
@@ -2756,7 +3243,12 @@ fn action_pill(ui: &mut Ui, text: &str, enabled: bool, min_w: f32) -> egui::Resp
 }
 
 /// Top-bar Bridge addon status pill (Setup view only, left of Paste comp).
-fn bridge_top_pill(ui: &mut Ui, status: &BridgeStatus, drawer_open: bool) -> egui::Response {
+fn bridge_top_pill(
+    ui: &mut Ui,
+    status: &BridgeStatus,
+    drawer_open: bool,
+    banner_dismissed: bool,
+) -> egui::Response {
     let (label, tip) = match status {
         BridgeStatus::NotInstalled => (
             "Bridge: Install".to_string(),
@@ -2770,10 +3262,16 @@ fn bridge_top_pill(ui: &mut Ui, status: &BridgeStatus, drawer_open: bool) -> egu
             "Bridge".to_string(),
             format!("NemBlitzBridge v{version} installed — click to manage"),
         ),
+        BridgeStatus::Newer { installed, bundled } => (
+            "Bridge".to_string(),
+            format!("NemBlitzBridge v{installed} installed (newer than bundled v{bundled}) — click to manage"),
+        ),
     };
-    let installed = matches!(status, BridgeStatus::Installed { .. });
+    let installed = matches!(status, BridgeStatus::Installed { .. } | BridgeStatus::Newer { .. });
+    let highlight_cta = !installed && (drawer_open || !banner_dismissed);
+    let show_dot = installed || !highlight_cta;
     let g = ui.painter().layout_no_wrap(label.clone(), font(12.5), TEXT);
-    let w = if installed {
+    let w = if show_dot {
         (g.size().x + 28.0).max(76.0)
     } else {
         (g.size().x + 16.0).max(76.0)
@@ -2783,7 +3281,7 @@ fn bridge_top_pill(ui: &mut Ui, status: &BridgeStatus, drawer_open: bool) -> egu
     let p = ui.painter();
     let r = CornerRadius::same(theme::RADIUS);
 
-    let fill = if !installed {
+    let fill = if highlight_cta {
         if resp.hovered() {
             mix(ACCENT_DIM, ACCENT, 0.25)
         } else {
@@ -2796,27 +3294,31 @@ fn bridge_top_pill(ui: &mut Ui, status: &BridgeStatus, drawer_open: bool) -> egu
     };
     let stroke = if resp.has_focus() {
         Stroke::new(1.5, Color32::WHITE)
-    } else if !installed {
+    } else if highlight_cta {
         Stroke::new(1.0, ACCENT)
     } else if drawer_open {
         Stroke::new(1.0, mix(BORDER, GREEN, 0.6))
+    } else if !installed && resp.hovered() {
+        Stroke::new(1.0, ACCENT_DIM)
     } else {
         Stroke::new(1.0, BORDER)
     };
     p.rect_filled(rect, r, fill);
     p.rect_stroke(rect, r, stroke, StrokeKind::Inside);
 
-    if installed {
-        let g = p.layout_no_wrap("Bridge".to_string(), font(12.5), TEXT_WEAK);
+    if show_dot {
+        let text_col = if resp.hovered() { TEXT } else { TEXT_WEAK };
+        let g = p.layout_no_wrap(label, font(12.5), text_col);
+        let dot_col = if installed { GREEN } else { ACCENT };
         let dot_r = 3.0;
         let gap = 6.0;
         let content_w = dot_r * 2.0 + gap + g.size().x;
         let start_x = rect.center().x - content_w * 0.5;
-        p.circle_filled(egui::pos2(start_x + dot_r, rect.center().y), dot_r, GREEN);
+        p.circle_filled(egui::pos2(start_x + dot_r, rect.center().y), dot_r, dot_col);
         p.galley(
             egui::pos2(start_x + dot_r * 2.0 + gap, rect.center().y - g.size().y * 0.5),
             g,
-            TEXT_WEAK,
+            text_col,
         );
     } else {
         p.text(rect.center(), Align2::CENTER_CENTER, &label, font(12.5), TEXT);
@@ -2835,6 +3337,9 @@ fn bridge_status_chip(ui: &mut Ui, status: &BridgeStatus) {
         BridgeStatus::UpdateAvailable { .. } => ("Update Available".to_string(), ACCENT_DIM, ACCENT, TEXT),
         BridgeStatus::Installed { version } => {
             (format!("Installed v{version}"), mix(CARD, GREEN, 0.14), GREEN, GREEN)
+        }
+        BridgeStatus::Newer { installed, .. } => {
+            (format!("Newer v{installed}"), mix(CARD, GREEN, 0.14), GREEN, GREEN)
         }
     };
     let g = ui.painter().layout_no_wrap(label.clone(), font_bold(11.0), text_col);
@@ -2882,6 +3387,17 @@ fn bridge_secondary_button(ui: &mut Ui, text: &str) -> egui::Response {
     resp
 }
 
+fn bridge_disabled_button(ui: &mut Ui, text: &str) -> egui::Response {
+    let g = ui.painter().layout_no_wrap(text.to_string(), font(12.5), TEXT_DIM);
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 16.0, 26.0), Sense::hover());
+    let p = ui.painter();
+    let r = CornerRadius::same(theme::RADIUS);
+    p.rect_filled(rect, r, BG_SIDE);
+    p.rect_stroke(rect, r, Stroke::new(1.0, mix(BG, BORDER, 0.45)), StrokeKind::Inside);
+    p.text(rect.center(), Align2::CENTER_CENTER, text, font(12.5), TEXT_DIM);
+    resp
+}
+
 fn bridge_dismiss_button(ui: &mut Ui) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
@@ -2901,7 +3417,7 @@ fn bridge_dismiss_button(ui: &mut Ui) -> egui::Response {
 fn update_top_pill(ui: &mut Ui, label: &str, drawer_open: bool) -> egui::Response {
     let g = ui.painter().layout_no_wrap(label.to_string(), font_bold(12.5), TEXT);
     let w = g.size().x + 28.0;
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 26.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let p = ui.painter();
     let r = CornerRadius::same(theme::RADIUS);
@@ -2974,9 +3490,34 @@ fn update_link_button(ui: &mut Ui, text: &str) -> egui::Response {
     resp
 }
 
+/// Paints a subtle bottom fade gradient inside an overflowing scroll viewport to signal more cards below.
+fn paint_bottom_scroll_fade(painter: &egui::Painter, rect: Rect) {
+    let fade_h = 18.0f32.min(rect.height() * 0.25);
+    if fade_h <= 1.0 || rect.width() <= 1.0 {
+        return;
+    }
+    let top_y = rect.bottom() - fade_h;
+    let transparent = Color32::from_rgba_unmultiplied(BG.r(), BG.g(), BG.b(), 0);
+    let opaque = Color32::from_rgba_unmultiplied(BG.r(), BG.g(), BG.b(), 235);
+    let mut mesh = egui::Mesh::default();
+    let uv = egui::epaint::WHITE_UV;
+    mesh.vertices.push(egui::epaint::Vertex { pos: egui::pos2(rect.left(), top_y), uv, color: transparent });
+    mesh.vertices.push(egui::epaint::Vertex { pos: egui::pos2(rect.right(), top_y), uv, color: transparent });
+    mesh.vertices.push(egui::epaint::Vertex { pos: egui::pos2(rect.right(), rect.bottom()), uv, color: opaque });
+    mesh.vertices.push(egui::epaint::Vertex { pos: egui::pos2(rect.left(), rect.bottom()), uv, color: opaque });
+    mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 fn small_button(ui: &mut Ui, text: &str, enabled: bool) -> egui::Response {
-    let g = ui.painter().layout_no_wrap(text.to_string(), font(12.5), TEXT);
-    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 16.0, 25.0), if enabled { Sense::click() } else { Sense::hover() });
+    small_button_sized(ui, text, enabled, 25.0)
+}
+
+fn small_button_sized(ui: &mut Ui, text: &str, enabled: bool, height: f32) -> egui::Response {
+    let font_sz = if height <= 22.0 { 11.5 } else { 12.5 };
+    let pad_x = if height <= 22.0 { 12.0 } else { 16.0 };
+    let g = ui.painter().layout_no_wrap(text.to_string(), font(font_sz), TEXT);
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + pad_x, height), if enabled { Sense::click() } else { Sense::hover() });
     let hovered = enabled && resp.hovered();
     let p = ui.painter();
     let r = CornerRadius::same(5);
@@ -2998,7 +3539,7 @@ fn small_button(ui: &mut Ui, text: &str, enabled: bool) -> egui::Response {
     };
     p.rect_filled(rect, r, fill);
     p.rect_stroke(rect, r, border, StrokeKind::Inside);
-    p.text(rect.center(), Align2::CENTER_CENTER, text, font(12.5), if enabled { TEXT } else { TEXT_DIM });
+    p.text(rect.center(), Align2::CENTER_CENTER, text, font(font_sz), if enabled { TEXT } else { TEXT_DIM });
     if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp }
 }
 
@@ -3020,8 +3561,56 @@ fn section_rule(ui: &mut Ui) {
 #[cfg(test)]
 mod state_tests {
     use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
-    fn test_app(map: Map, side: Side) -> (egui::Context, BlitzApp) {
+    #[derive(Default)]
+    struct FakeClipState {
+        seq: Option<u64>,
+        text: Option<String>,
+        fail_read: bool,
+        fail_write: bool,
+        read_calls: usize,
+        written: Vec<String>,
+    }
+
+    struct FakeClipboard(Rc<RefCell<FakeClipState>>);
+
+    impl ClipboardBackend for FakeClipboard {
+        fn sequence_number(&mut self) -> Option<u64> {
+            self.0.borrow().seq
+        }
+
+        fn get_text(&mut self) -> Result<ClipboardRead, String> {
+            let mut st = self.0.borrow_mut();
+            st.read_calls += 1;
+            if st.fail_read {
+                return Err("clipboard busy".to_string());
+            }
+            match &st.text {
+                Some(t) => Ok(ClipboardRead::Text(t.clone())),
+                None => Ok(ClipboardRead::Empty),
+            }
+        }
+
+        fn set_text(&mut self, text: &str) -> Result<(), String> {
+            let mut st = self.0.borrow_mut();
+            if st.fail_write {
+                return Err("clipboard busy".to_string());
+            }
+            st.text = Some(text.to_string());
+            if let Some(s) = st.seq.as_mut() {
+                *s += 1;
+            }
+            st.written.push(text.to_string());
+            Ok(())
+        }
+    }
+
+    fn test_app_with_clip(
+        map: Map,
+        side: Side,
+    ) -> (egui::Context, BlitzApp, Rc<RefCell<FakeClipState>>) {
         let ctx = egui::Context::default();
         let mut team = Team::new();
         for id in [8u8, 5, 9, 27, 32, 38, 17, 13] {
@@ -3034,6 +3623,10 @@ mod state_tests {
             ColorImage::new([1, 1], vec![Color32::TRANSPARENT]),
             TextureOptions::NEAREST,
         );
+        let clip_state = Rc::new(RefCell::new(FakeClipState {
+            seq: Some(1),
+            ..Default::default()
+        }));
         let app = BlitzApp {
             map,
             built_map: map,
@@ -3043,8 +3636,13 @@ mod state_tests {
             undo_stack: Vec::new(),
             on_top: false,
             auto_watch: false,
-            last_clip_poll: 0.0,
+            last_clip_poll: None,
+            last_clip_seq: None,
             last_imported_nbc: None,
+            clipboard: Box::new(FakeClipboard(Rc::clone(&clip_state))),
+            status_notice: None,
+            pending_partial_import: None,
+            pending_match_size_save: None,
             match_view: false,
             quick_dock_open: true,
             custom_editor_open: false,
@@ -3056,6 +3654,9 @@ mod state_tests {
             entered_match_maximized: false,
             zoom: 1.0,
             persist_prefs: false,
+            prefs_path_override: None,
+            last_top_bar_gap: None,
+            last_custom_editor_rendered: false,
             plan,
             dirty: false,
             copied: vec![false; n],
@@ -3081,6 +3682,11 @@ mod state_tests {
             bridge_notice: None,
             updater: UpdaterController::new(),
         };
+        (ctx, app, clip_state)
+    }
+
+    fn test_app(map: Map, side: Side) -> (egui::Context, BlitzApp) {
+        let (ctx, app, _) = test_app_with_clip(map, side);
         (ctx, app)
     }
 
@@ -3135,7 +3741,7 @@ mod state_tests {
         assert_eq!(app.quick_flash_label(), Some(q_lbl));
         app.flash = None;
         assert_eq!(app.quick_flash_label(), None);
-        assert!(matches!(app.last_clipboard, Some((_, lbl, true)) if lbl == q_lbl));
+        assert!(matches!(app.last_clipboard, Some((_, ref lbl, true)) if lbl == q_lbl));
         assert_eq!(app.active_quick_last_label(), Some(q_lbl));
 
         // Switching side suppresses side-specific Quick Call feedback from the previous side.
@@ -3323,6 +3929,13 @@ mod state_tests {
                 },
                 None,
             ),
+            (
+                BridgeStatus::Newer {
+                    installed: "9.9.9".to_string(),
+                    bundled: "1.0.0".to_string(),
+                },
+                None,
+            ),
         ];
 
         for (status, notice) in statuses {
@@ -3448,5 +4061,488 @@ mod state_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn failed_clipboard_write_leaves_copied_and_next_untouched_and_reports_busy() {
+        let (ctx, mut app, clip) = test_app_with_clip(Map::Eots, Side::Alliance);
+        clip.borrow_mut().fail_write = true;
+
+        assert!(!app.copy(&ctx, 0, true));
+        assert!(!app.copied[0]);
+        assert_eq!(app.next_opener_line(), Some(0));
+        assert!(app.flash.is_none());
+        assert!(app.last_clipboard.is_none());
+        assert_eq!(
+            app.status_notice.as_ref().map(|(m, err, _)| (m.as_str(), *err)),
+            Some(("Clipboard busy, try again", true))
+        );
+
+        // Once the clipboard is free, retrying succeeds, advances NEXT, and clears the error notice.
+        clip.borrow_mut().fail_write = false;
+        assert!(app.copy(&ctx, 0, true));
+        assert!(app.copied[0]);
+        assert_ne!(app.next_opener_line(), Some(0));
+        assert!(app.flash.is_some());
+        assert!(app.last_clipboard.is_some());
+        assert!(app.status_notice.is_none());
+    }
+
+    #[test]
+    fn bridge_import_preserves_roster_on_empty_and_reports_unknown_specs() {
+        let (_ctx, mut app) = test_app(Map::Eots, Side::Horde);
+        assert_eq!(app.team.len(), 8);
+
+        // Zero-slot NBC1 must NOT replace the existing roster.
+        assert!(!app.try_import_text("NBC1|AB|A||0|0"));
+        assert_eq!(app.map, Map::Eots);
+        assert_eq!(app.team.len(), 8);
+
+        // Partial import with 7 known + 1 unknown surfaces a clear status notice.
+        let partial_7 = "NBC1|AB|A|105:A,256:B,64:C,261:D,103:E,259:F,262:G,9999:H|1|2";
+        assert!(app.try_import_text(partial_7));
+        assert_eq!(app.map, Map::Ab);
+        assert_eq!(app.side, Side::Alliance);
+        assert_eq!(app.team.len(), 7);
+        assert_eq!(
+            app.status_notice.as_ref().map(|(m, err, _)| (m.as_str(), *err)),
+            Some(("Imported 7/8, 1 unknown spec", false))
+        );
+
+        // Multiple unknown specs pluralize cleanly.
+        assert!(app.try_import_text("NBC1|WSG|H|9998:X,9999:Y,64:Jaina|0|0"));
+        assert_eq!(app.team.len(), 1);
+        assert_eq!(
+            app.status_notice.as_ref().map(|(m, _, _)| m.as_str()),
+            Some("Imported 1/8, 2 unknown specs")
+        );
+    }
+
+    #[test]
+    fn sequence_gated_clipboard_poll_skips_unchanged_and_reimports_same_text_on_new_sequence() {
+        let (ctx, mut app, clip) = test_app_with_clip(Map::Eots, Side::Alliance);
+        app.auto_watch = true;
+        app.persist_prefs = true;
+
+        let nbc = "NBC1|AB|H|105:Malfurion,64:Jaina|1|1".to_string();
+        {
+            let mut st = clip.borrow_mut();
+            st.seq = Some(42);
+            st.text = Some(nbc.clone());
+        }
+
+        let t0 = Instant::now();
+        app.poll_auto_watch(&ctx, t0);
+        assert_eq!(clip.borrow().read_calls, 1);
+        assert_eq!(app.map, Map::Ab);
+        assert_eq!(app.side, Side::Horde);
+        assert_eq!(app.team.len(), 2);
+
+        // Polling again with the same sequence performs ZERO clipboard text reads.
+        app.poll_auto_watch(&ctx, t0 + Duration::from_secs(1));
+        assert_eq!(clip.borrow().read_calls, 1);
+
+        // After New match / Clear, re-copying the exact same NBC1 text bumps sequence and re-imports.
+        app.team.clear();
+        app.map = Map::Wsg;
+        clip.borrow_mut().seq = Some(43);
+
+        app.poll_auto_watch(&ctx, t0 + Duration::from_secs(2));
+        assert_eq!(clip.borrow().read_calls, 2);
+        assert_eq!(app.map, Map::Ab);
+        assert_eq!(app.side, Side::Horde);
+        assert_eq!(app.team.len(), 2);
+    }
+
+    #[test]
+    fn prefs_parse_rejects_non_finite_floats() {
+        let raw = "zoom=NaN\nmatch_w=NaN\nmatch_h=inf\n";
+        let parsed = Prefs::parse(raw);
+        let def = Prefs::default();
+        assert_eq!(parsed.zoom, def.zoom);
+        assert_eq!(parsed.match_size, def.match_size);
+
+        let raw_neg = "zoom=-inf\nmatch_w=-inf\nmatch_h=-NaN\n";
+        let parsed_neg = Prefs::parse(raw_neg);
+        assert_eq!(parsed_neg.zoom, def.zoom);
+        assert_eq!(parsed_neg.match_size, def.match_size);
+    }
+
+    #[test]
+    fn match_size_save_debounces_until_500ms_after_last_change() {
+        let (_ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        let t0 = Instant::now();
+
+        assert!(app.schedule_match_size_save(vec2(600.0, 720.0), t0));
+        assert!(!app.flush_pending_match_size_save(t0 + Duration::from_millis(300)));
+
+        // Another drag tick at 300ms resets the 500ms window.
+        assert!(app.schedule_match_size_save(vec2(640.0, 740.0), t0 + Duration::from_millis(300)));
+        assert!(!app.flush_pending_match_size_save(t0 + Duration::from_millis(700)));
+        assert!(app.pending_match_size_save.is_some());
+
+        // 500ms after the second change, the save flushes.
+        assert!(app.flush_pending_match_size_save(t0 + Duration::from_millis(800)));
+        assert!(app.pending_match_size_save.is_none());
+        assert_eq!(app.saved_match_size, vec2(640.0, 740.0));
+    }
+
+    #[test]
+    fn on_exit_flushes_pending_debounced_match_size_immediately() {
+        let dir = std::env::temp_dir().join(format!(
+            "nbc_prefs_on_exit_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let prefs_path = dir.join("prefs.txt");
+
+        let (_ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        app.persist_prefs = true;
+        app.prefs_path_override = Some(prefs_path.clone());
+
+        // Arm the 500ms debounce timer without letting it expire.
+        let t0 = Instant::now();
+        assert!(app.schedule_match_size_save(vec2(612.0, 734.0), t0));
+        assert!(app.pending_match_size_save.is_some());
+        assert!(!prefs_path.exists());
+
+        // Closing immediately via eframe::App::on_exit must flush to disk and clear the timer.
+        eframe::App::on_exit(&mut app, None);
+        assert!(app.pending_match_size_save.is_none());
+        let saved_raw = std::fs::read_to_string(&prefs_path).expect("on_exit must write prefs.txt");
+        let parsed = Prefs::parse(&saved_raw);
+        assert_eq!(parsed.match_size, vec2(612.0, 734.0));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prefs_atomic_save_preserves_existing_file_on_write_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "nbc_prefs_atomic_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let prefs_path = dir.join("prefs.txt");
+
+        let original = Prefs {
+            on_top: true,
+            zoom: 1.15,
+            ..Prefs::default()
+        };
+        original.save_to(&prefs_path).expect("initial atomic prefs save should succeed");
+        let original_bytes = std::fs::read(&prefs_path).unwrap();
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+
+            let lock = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .share_mode(0)
+                .open(&prefs_path)
+                .expect("should exclusively lock prefs.txt");
+
+            let updated = Prefs {
+                on_top: false,
+                zoom: 0.95,
+                ..Prefs::default()
+            };
+            assert!(
+                updated.save_to(&prefs_path).is_err(),
+                "atomic save must fail while prefs.txt is exclusively locked"
+            );
+            drop(lock);
+            assert_eq!(
+                std::fs::read(&prefs_path).unwrap(),
+                original_bytes,
+                "existing prefs.txt must remain intact after failed write"
+            );
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+                assert!(!name.contains(".tmp."), "unexpected temp file left behind: {name}");
+            }
+        }
+
+        // Cross-platform error case: attempting to overwrite a directory path fails cleanly.
+        let dir_target = dir.join("not_a_file");
+        std::fs::create_dir_all(&dir_target).unwrap();
+        assert!(original.save_to(&dir_target).is_err());
+        assert_eq!(std::fs::read(&prefs_path).unwrap(), original_bytes);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn custom_quick_calls_show_distinct_dense_labels_and_collapsed_status() {
+        let (ctx, mut app) = test_app(Map::Wsg, Side::Alliance);
+        app.quick_dock_open = false;
+        app.custom_quick.push("Peel healers first".to_string());
+        app.custom_quick.push("Swap onto enemy FC now".to_string());
+        app.dirty = true;
+        app.rebuild_if_dirty();
+
+        let len = app.plan.lines.len();
+        let first_idx = len - 2;
+        let second_idx = len - 1;
+        assert_eq!(app.plan.lines[first_idx].label, "Custom");
+        assert_eq!(app.plan.lines[first_idx].dense_label(), "Peel healers first");
+        assert_eq!(app.plan.lines[second_idx].dense_label(), "Swap onto enemy FC now");
+        assert_ne!(
+            app.plan.lines[first_idx].dense_label(),
+            app.plan.lines[second_idx].dense_label()
+        );
+
+        app.copy(&ctx, first_idx, true);
+        assert_eq!(app.quick_flash_label(), Some("Peel healers first"));
+        app.flash = None;
+        assert_eq!(app.active_quick_last_label(), Some("Peel healers first"));
+
+        app.copy(&ctx, second_idx, true);
+        assert_eq!(app.quick_flash_label(), Some("Swap onto enemy FC now"));
+    }
+
+    #[test]
+    fn manual_paste_reports_empty_invalid_and_busy_clipboard_while_watch_stays_quiet() {
+        let (ctx, mut app, clip) = test_app_with_clip(Map::Eots, Side::Alliance);
+        app.auto_watch = true;
+        app.persist_prefs = true;
+
+        // Auto-watch with normal non-NBC1 text stays silent.
+        {
+            let mut st = clip.borrow_mut();
+            st.seq = Some(10);
+            st.text = Some("not a blitz export".to_string());
+        }
+        let t0 = Instant::now();
+        app.poll_auto_watch(&ctx, t0);
+        assert!(app.status_notice.is_none());
+
+        // Manual Paste comp on non-NBC1 text surfaces an explicit error notice.
+        assert!(!app.try_import_clipboard(false));
+        assert_eq!(
+            app.status_notice.as_ref().map(|(m, err, _)| (m.as_str(), *err)),
+            Some(("No valid Blitz Bridge comp on clipboard", true))
+        );
+
+        // Manual Paste comp on empty clipboard surfaces an empty-clipboard notice.
+        clip.borrow_mut().text = None;
+        assert!(!app.try_import_clipboard(false));
+        assert_eq!(
+            app.status_notice.as_ref().map(|(m, err, _)| (m.as_str(), *err)),
+            Some(("Clipboard is empty — copy a comp from NemBlitzBridge first", true))
+        );
+
+        // Manual Paste comp on clipboard read error surfaces a busy notice.
+        clip.borrow_mut().fail_read = true;
+        assert!(!app.try_import_clipboard(false));
+        assert_eq!(
+            app.status_notice.as_ref().map(|(m, err, _)| (m.as_str(), *err)),
+            Some(("Clipboard busy, try again", true))
+        );
+    }
+
+    #[test]
+    fn same_map_side_bridge_import_preserves_unchanged_copied_lines() {
+        let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        let initial_rule_idx = app.plan.sections[2].lines.start;
+        app.copy(&ctx, initial_rule_idx, true);
+        assert!(app.copied[initial_rule_idx]);
+
+        // Re-importing on the same map and side with an updated comp preserves unchanged copied lines.
+        let updated = "NBC1|EOTS|A|104:Tank,1480:Dh,105:Heals,258:Spriest,263:Enh,72:Fury,63:Mage,253:Hunt|0|1";
+        assert!(app.try_import_text(updated));
+        app.rebuild_if_dirty();
+        let new_rule_idx = app.plan.sections[2].lines.start;
+        assert!(app.copied[new_rule_idx], "unchanged copied line should survive same-map/side re-import");
+
+        // Switching map via bridge import still clears copied state cleanly.
+        assert!(app.try_import_text("NBC1|AB|A|104:Tank,105:Heals|0|0"));
+        app.rebuild_if_dirty();
+        assert!(app.copied.iter().all(|&c| !c));
+    }
+
+    #[test]
+    fn auto_watch_skips_partial_same_map_import_over_fuller_roster_until_manual_paste() {
+        let (ctx, mut app, clip) = test_app_with_clip(Map::Eots, Side::Alliance);
+        app.auto_watch = true;
+        app.persist_prefs = true;
+        assert_eq!(app.team.len(), 8);
+
+        let partial = "NBC1|EOTS|A|105:Malfurion,64:Jaina|0|0".to_string();
+        {
+            let mut st = clip.borrow_mut();
+            st.seq = Some(77);
+            st.text = Some(partial);
+        }
+
+        let t0 = Instant::now();
+        app.poll_auto_watch(&ctx, t0);
+        // Full 8/8 roster must NOT be silently overwritten by a 2/8 watched export on the same map & side.
+        assert_eq!(app.team.len(), 8);
+        assert_eq!(app.pending_partial_import.as_ref().map(|(imp, _)| imp.team.len()), Some(2));
+
+        // Opposite-side watched import on the same map IS a new match and imports immediately.
+        {
+            let mut st = clip.borrow_mut();
+            st.seq = Some(78);
+            st.text = Some("NBC1|EOTS|H|105:Malfurion,64:Jaina|0|0".to_string());
+        }
+        app.poll_auto_watch(&ctx, t0 + Duration::from_secs(1));
+        assert_eq!(app.side, Side::Horde);
+        assert_eq!(app.team.len(), 2);
+        assert!(app.pending_partial_import.is_none());
+
+        // Restore Alliance 8/8, trigger same-side partial guard again, then verify manual Paste overrides.
+        app.undo(&ctx);
+        app.rebuild_if_dirty();
+        assert_eq!(app.side, Side::Alliance);
+        assert_eq!(app.team.len(), 8);
+        {
+            let mut st = clip.borrow_mut();
+            st.seq = Some(79);
+            st.text = Some("NBC1|EOTS|A|105:Malfurion,64:Jaina|0|0".to_string());
+        }
+        app.poll_auto_watch(&ctx, t0 + Duration::from_secs(2));
+        assert_eq!(app.team.len(), 8);
+        assert!(app.pending_partial_import.is_some());
+        assert!(app.try_import_clipboard(false));
+        app.rebuild_if_dirty();
+        assert_eq!(app.team.len(), 2);
+        assert!(app.pending_partial_import.is_none());
+    }
+
+    #[test]
+    fn failed_copy_click_does_not_suppress_immediate_retry_within_500ms() {
+        let (ctx, mut app, clip) = test_app_with_clip(Map::Eots, Side::Alliance);
+        let click_pos = egui::pos2(200.0, 200.0);
+
+        clip.borrow_mut().fail_write = true;
+        assert!(!app.handle_card_click(&ctx, 0, true, Some(click_pos), 10.0));
+        assert!(!app.copied[0]);
+        assert!(app.last_card_click.is_none());
+
+        // Clipboard recovers 100ms later; clicking the exact same spot must NOT be suppressed.
+        clip.borrow_mut().fail_write = false;
+        assert!(app.handle_card_click(&ctx, 0, true, Some(click_pos), 10.1));
+        assert!(app.copied[0]);
+        assert!(app.last_card_click.is_some());
+
+        // A genuine accidental repeat click 100ms after a successful copy IS still suppressed.
+        assert!(!app.handle_card_click(&ctx, 0, true, Some(click_pos), 10.2));
+    }
+
+    #[test]
+    fn roster_a_to_b_to_a_does_not_revive_obsolete_copied_body() {
+        let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        app.copy(&ctx, 0, true);
+        assert!(app.copied[0]);
+        let orig_body = app.plan.lines[0].body.clone();
+
+        // Roster B: remove slot 7 (BM Hunter, currently named in OPEN) so line 0 changes.
+        let removed_spec = app.team.ids()[7];
+        app.team.remove(7);
+        app.dirty = true;
+        app.rebuild_if_dirty();
+        assert_ne!(app.plan.lines[0].body, orig_body);
+        assert!(!app.copied[0]);
+
+        // Roster A again without any intervening copy: line 0 must stay fresh/uncopied.
+        app.team.add(removed_spec);
+        app.dirty = true;
+        app.rebuild_if_dirty();
+        assert_eq!(app.plan.lines[0].body, orig_body);
+        assert!(!app.copied[0], "A -> B -> A edit must not revive obsolete copied state");
+    }
+
+    #[test]
+    fn shift_1_to_4_targets_all_four_custom_quick_calls_even_on_eots() {
+        let (ctx, mut app, clip) = test_app_with_clip(Map::Eots, Side::Alliance);
+        theme::install(&ctx);
+        // Include a >255-byte first custom call that splits into 2 lines so we also verify
+        // split parts never shift later custom slot indices.
+        let long_first = format!("Peel healers {}", "now ".repeat(70)).trim().to_string();
+        app.custom_quick = vec![
+            long_first,
+            "Focus enemy FC".to_string(),
+            "Watch stealth".to_string(),
+            "Hold 2 towers".to_string(),
+        ];
+        app.dirty = true;
+        app.rebuild_if_dirty();
+
+        // Send real egui Event::Key with logical Exclamationmark + physical Num1 (US Shift+1).
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, SETUP_MIN_SIZE)),
+            events: vec![Event::Key {
+                key: Key::Exclamationmark,
+                physical_key: Some(Key::Num1),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::SHIFT,
+            }],
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            let _ = app.render_frame(ui);
+        });
+        out.textures_delta.clear();
+        assert!(
+            clip.borrow()
+                .written
+                .last()
+                .is_some_and(|s| s.starts_with("/bg Peel healers")),
+            "US Shift+1 (logical Exclamationmark, physical Num1) must copy custom call 1"
+        );
+
+        // Slots 1..3 resolve directly to their exact custom calls even when slot 0 split across 2 lines.
+        for (slot, expected) in [
+            (1, "/bg Focus enemy FC"),
+            (2, "/bg Watch stealth"),
+            (3, "/bg Hold 2 towers"),
+        ] {
+            let idx = app.custom_quick_line_index(slot).expect("custom slot should resolve");
+            assert!(app.copy(&ctx, idx, true));
+            assert_eq!(clip.borrow().written.last().map(String::as_str), Some(expected));
+        }
+    }
+
+    #[test]
+    fn top_bar_has_no_overlap_at_960px_with_bridge_and_update_pills() {
+        let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        theme::install(&ctx);
+        app.bridge_status = BridgeStatus::NotInstalled;
+        app.updater.set_test_state(UpdaterState::Available(sample_release_info()), false);
+
+        let _ = run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
+        let gap = app.last_top_bar_gap.expect("top bar should record title-to-pill gap");
+        assert!(
+            gap >= 8.0,
+            "top bar pills collided with app title at 960px when Bridge + Update pills coexist (gap={gap:.1}px)"
+        );
+    }
+
+    #[test]
+    fn wide_two_col_layout_renders_custom_quick_editor_cleanly() {
+        let (ctx, mut app) = test_app(Map::Ab, Side::Alliance);
+        theme::install(&ctx);
+        app.custom_editor_open = true;
+        app.custom_quick.push("Peel healers first".to_string());
+        app.dirty = true;
+        app.rebuild_if_dirty();
+
+        let (_upd, _bridge, content_rect) = run_setup_frame(&ctx, &mut app, vec2(1600.0, 900.0));
+        assert!(content_rect.width() >= 820.0, "expected 2-column wide strategy layout");
+        assert!(content_rect.height() >= 800.0);
+        assert!(app.last_custom_editor_rendered, "wide 2-column mode must actually render custom editor");
     }
 }

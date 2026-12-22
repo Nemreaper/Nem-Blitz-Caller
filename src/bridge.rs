@@ -12,6 +12,7 @@ pub struct BridgeImport {
     pub map: Map,
     pub side: Side,
     pub team: Team,
+    pub skipped: usize,
 }
 
 fn parse_map(code: &str) -> Option<Map> {
@@ -57,6 +58,7 @@ pub fn parse(raw: &str) -> Option<BridgeImport> {
     let enemy_knocks: u8 = parts.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0).min(8);
 
     let mut team = Team::new();
+    let mut skipped = 0usize;
     for entry in slots.split(',').filter(|s| !s.trim().is_empty()) {
         let (spec_str, name_opt) = match entry.split_once(':') {
             Some((id_s, nm)) => (id_s.trim(), clean_player_name(nm)),
@@ -66,11 +68,16 @@ pub fn parse(raw: &str) -> Option<BridgeImport> {
             && let Some(id) = spec_id_by_wow_id(wow_id)
         {
             team.add_named(id, name_opt);
+        } else {
+            skipped += 1;
         }
+    }
+    if team.is_empty() {
+        return None;
     }
     team.enemy_stealth = enemy_stealth;
     team.enemy_knocks = enemy_knocks;
-    Some(BridgeImport { map, side, team })
+    Some(BridgeImport { map, side, team, skipped })
 }
 
 #[cfg(test)]
@@ -85,6 +92,7 @@ mod tests {
         assert_eq!(imp.map, Map::Eots);
         assert_eq!(imp.side, Side::Horde);
         assert_eq!(imp.team.len(), 4);
+        assert_eq!(imp.skipped, 0);
         assert_eq!(imp.team.enemy_stealth, 2);
         assert_eq!(imp.team.enemy_knocks, 3);
         // Single Resto Druid stays short; duplicate Frost Mages show just player names.
@@ -100,5 +108,20 @@ mod tests {
         assert_eq!(parse("hello world"), None);
         assert_eq!(parse("/bg OPENER: 1 holds ST"), None);
         assert_eq!(parse("NBC1|BADMAP|A|261|0|0"), None);
+    }
+
+    #[test]
+    fn rejects_empty_or_all_unknown_slot_imports_and_counts_skipped() {
+        // Zero slots or only unknown spec IDs must return None so existing rosters are preserved.
+        assert_eq!(parse("NBC1|AB|A||0|0"), None);
+        assert_eq!(parse("NBC1|AB|A|9999:X|0|0"), None);
+        assert_eq!(parse("NBC1|AB|A|notanid:X|0|0"), None);
+
+        // Partial unknown spec IDs resolve valid slots and report skipped count.
+        let imp = parse("NBC1|AB|A|9999:X,64:Jaina|0|0").expect("partial valid NBC1");
+        assert_eq!(imp.map, Map::Ab);
+        assert_eq!(imp.side, Side::Alliance);
+        assert_eq!(imp.team.len(), 1);
+        assert_eq!(imp.skipped, 1);
     }
 }

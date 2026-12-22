@@ -107,10 +107,10 @@ pub fn install(ctx: &egui::Context) {
         style.spacing.button_padding = egui::vec2(10.0, 5.0);
         style.spacing.interact_size.y = 26.0;
         let mut scroll = egui::style::ScrollStyle::solid();
-        scroll.bar_width = 6.0;
+        scroll.bar_width = 7.0;
         scroll.bar_inner_margin = 4.0;
         scroll.bar_outer_margin = 2.0;
-        scroll.dormant_handle_opacity = 0.9;
+        scroll.dormant_handle_opacity = 1.0;
         scroll.active_handle_opacity = 1.0;
         style.spacing.scroll = scroll;
         style.animation_time = 0.0;

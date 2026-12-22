@@ -257,7 +257,7 @@ impl<'a> Picker<'a> {
         }
         let no_tanks = !self.team.tanks().is_empty();
         let no_healers = self.team.healers().len() >= 2;
-        let pool = SPECS.iter().filter(|s| !(no_tanks && s.role == Role::Tank) && !(no_healers && s.role == Role::Healer));
+        let pool = SPECS.iter().filter(|s| !(no_tanks && s.role == Role::Tank || no_healers && s.role == Role::Healer));
         let (mut size, mut beat) = (0usize, 0usize);
         for s in pool {
             size += 1;

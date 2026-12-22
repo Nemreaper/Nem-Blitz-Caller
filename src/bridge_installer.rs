@@ -1,9 +1,7 @@
 //! Embedded one-click installer and updater for the `NemBlitzBridge` WoW addon.
 
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::platform;
 
@@ -22,13 +20,12 @@ pub const EMBEDDED_FILES: &[(&str, &str)] = &[
     (TOC_FILE_NAME, EMBEDDED_TOC),
 ];
 
-static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BridgeStatus {
     NotInstalled,
     Installed { version: String },
     UpdateAvailable { installed: String, bundled: String },
+    Newer { installed: String, bundled: String },
 }
 
 /// Extracts the `## Version:` metadata value from a WoW `.toc` file.
@@ -91,13 +88,20 @@ fn is_same_version(installed: &str, bundled: &str) -> bool {
     }
 }
 
+fn eq_ignoring_cr(a: &[u8], b: &[u8]) -> bool {
+    a.iter()
+        .copied()
+        .filter(|&c| c != b'\r')
+        .eq(b.iter().copied().filter(|&c| c != b'\r'))
+}
+
 fn payloads_match_bundled(target_dir: &Path) -> bool {
     EMBEDDED_FILES
         .iter()
         .filter(|(name, _)| *name != TOC_FILE_NAME)
         .all(|(file_name, expected)| {
             fs::read(target_dir.join(file_name))
-                .map(|bytes| bytes == expected.as_bytes())
+                .map(|bytes| eq_ignoring_cr(&bytes, expected.as_bytes()))
                 .unwrap_or(false)
         })
 }
@@ -125,7 +129,7 @@ pub fn detect_status(addons_dir: &Path) -> BridgeStatus {
             }
         }
         Some(installed) if !is_update_needed(&installed, &bundled) => {
-            BridgeStatus::Installed { version: installed }
+            BridgeStatus::Newer { installed, bundled }
         }
         Some(installed) => BridgeStatus::UpdateAvailable { installed, bundled },
         None => BridgeStatus::UpdateAvailable {
@@ -135,84 +139,34 @@ pub fn detect_status(addons_dir: &Path) -> BridgeStatus {
     }
 }
 
-#[cfg(windows)]
-fn replace_file_atomic(tmp: &Path, dest: &Path) -> std::io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-
-    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
-    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn MoveFileExW(
-            lp_existing_file_name: *const u16,
-            lp_new_file_name: *const u16,
-            dw_flags: u32,
-        ) -> i32;
-    }
-
-    let to_wide = |p: &Path| -> Vec<u16> {
-        p.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
-    };
-    let src = to_wide(tmp);
-    let dst = to_wide(dest);
-
-    let ok = unsafe {
-        MoveFileExW(
-            src.as_ptr(),
-            dst.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    };
-    if ok != 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
-}
-
-#[cfg(not(windows))]
-fn replace_file_atomic(tmp: &Path, dest: &Path) -> std::io::Result<()> {
-    fs::rename(tmp, dest)
-}
-
-fn write_file_atomic(target_dir: &Path, file_name: &str, contents: &[u8]) -> Result<(), String> {
-    let dest = target_dir.join(file_name);
-    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp = target_dir.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
-
-    let write_res = (|| -> std::io::Result<()> {
-        let mut f = File::create(&tmp)?;
-        f.write_all(contents)?;
-        f.sync_all()?;
-        Ok(())
-    })();
-    if let Err(e) = write_res {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("Failed to write {file_name}: {e}"));
-    }
-
-    if let Err(err) = replace_file_atomic(&tmp, &dest) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("Failed to install {file_name}: {err}"));
-    }
-    Ok(())
-}
-
 /// Atomically installs or updates all embedded `NemBlitzBridge` files into
-/// `<addons_dir>/NemBlitzBridge/`. Publishes non-`.toc` runtime files first
-/// and the versioned `.toc` last so a failed payload write never leaves a
-/// mixed-version install. Returns the installed bundled version.
+/// `<addons_dir>/NemBlitzBridge/`. Validates that `addons_dir` targets an
+/// existing WoW flavor directory and refuses to downgrade a newer installed
+/// addon. Publishes non-`.toc` runtime files first and the versioned `.toc`
+/// last so a failed payload write never leaves a mixed-version install.
+/// Returns the installed bundled version.
 pub fn install_to(addons_dir: &Path) -> Result<String, String> {
+    if !platform::is_valid_wow_addons_dir(addons_dir) {
+        return Err(
+            "Not a valid World of Warcraft AddOns folder. Select your World of Warcraft or _retail_/Interface/AddOns folder."
+                .to_string(),
+        );
+    }
+    if let BridgeStatus::Newer { installed, bundled } = detect_status(addons_dir) {
+        return Err(format!(
+            "Installed NemBlitzBridge v{installed} is newer than bundled v{bundled}; refusing to downgrade."
+        ));
+    }
+
     let target_dir = addons_dir.join(ADDON_DIR_NAME);
     fs::create_dir_all(&target_dir)
         .map_err(|e| format!("Failed to create {}: {e}", target_dir.display()))?;
 
     for (file_name, contents) in EMBEDDED_FILES.iter().filter(|(name, _)| *name != TOC_FILE_NAME) {
-        write_file_atomic(&target_dir, file_name, contents.as_bytes())?;
+        platform::write_file_atomic(&target_dir, file_name, contents.as_bytes())?;
     }
     for (file_name, contents) in EMBEDDED_FILES.iter().filter(|(name, _)| *name == TOC_FILE_NAME) {
-        write_file_atomic(&target_dir, file_name, contents.as_bytes())?;
+        platform::write_file_atomic(&target_dir, file_name, contents.as_bytes())?;
     }
     Ok(bundled_version())
 }
@@ -254,7 +208,7 @@ mod tests {
     use super::*;
 
     fn unique_temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
+        let root = std::env::temp_dir().join(format!(
             "nbc_bridge_test_{tag}_{}_{}",
             std::process::id(),
             std::time::SystemTime::now()
@@ -262,8 +216,19 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        fs::create_dir_all(&dir).unwrap();
-        dir
+        let addons = platform::wow_retail_addons_dir(&root);
+        fs::create_dir_all(&addons).unwrap();
+        addons
+    }
+
+    fn cleanup_temp_addons(addons: &Path) {
+        // Walk up from `<root>/_retail_/Interface/AddOns` to `<root>` when present.
+        let target = addons
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::parent)
+            .unwrap_or(addons);
+        let _ = fs::remove_dir_all(target);
     }
 
     #[test]
@@ -274,8 +239,8 @@ mod tests {
         assert!(EMBEDDED_TOC.contains("NemBlitzBridge.lua"));
         assert!(EMBEDDED_LUA.contains(r#"local PREFIX = "NBC1""#));
         let ver = parse_toc_version(EMBEDDED_TOC).expect("bundled .toc must declare ## Version:");
-        assert_eq!(ver, "1.0.0");
-        assert_eq!(bundled_version(), "1.0.0");
+        assert_eq!(ver, "1.0.1");
+        assert_eq!(bundled_version(), "1.0.1");
     }
 
     #[test]
@@ -309,12 +274,12 @@ mod tests {
         }
 
         // 3. Older .toc -> UpdateAvailable, and re-running install_to updates atomically
-        let old_toc = EMBEDDED_TOC.replace("1.0.0", "0.9.0");
+        let old_toc = EMBEDDED_TOC.replace(&bundled_version(), "1.0.0");
         fs::write(addon_dir.join(TOC_FILE_NAME), old_toc).unwrap();
         assert_eq!(
             detect_status(&addons),
             BridgeStatus::UpdateAvailable {
-                installed: "0.9.0".to_string(),
+                installed: "1.0.0".to_string(),
                 bundled: bundled_version(),
             }
         );
@@ -328,7 +293,7 @@ mod tests {
         fs::remove_file(addon_dir.join(LUA_FILE_NAME)).unwrap();
         assert_eq!(detect_status(&addons), BridgeStatus::NotInstalled);
 
-        let _ = fs::remove_dir_all(&addons);
+        cleanup_temp_addons(&addons);
     }
 
     #[test]
@@ -356,7 +321,7 @@ mod tests {
             }
         }
 
-        let _ = fs::remove_dir_all(&addons);
+        cleanup_temp_addons(&addons);
     }
 
     #[cfg(windows)]
@@ -368,8 +333,8 @@ mod tests {
         let addon_dir = addons.join(ADDON_DIR_NAME);
         fs::create_dir_all(&addon_dir).unwrap();
 
-        let old_toc = EMBEDDED_TOC.replace("1.0.0", "0.9.0");
-        let old_lua = "-- old 0.9.0 NemBlitzBridge lua\n";
+        let old_toc = EMBEDDED_TOC.replace(&bundled_version(), "1.0.0");
+        let old_lua = "-- old 1.0.0 NemBlitzBridge lua\n";
         let toc_path = addon_dir.join(TOC_FILE_NAME);
         let lua_path = addon_dir.join(LUA_FILE_NAME);
         fs::write(&toc_path, &old_toc).unwrap();
@@ -378,7 +343,7 @@ mod tests {
         assert_eq!(
             detect_status(&addons),
             BridgeStatus::UpdateAvailable {
-                installed: "0.9.0".to_string(),
+                installed: "1.0.0".to_string(),
                 bundled: bundled_version(),
             }
         );
@@ -400,12 +365,12 @@ mod tests {
         assert_eq!(fs::read_to_string(&toc_path).unwrap(), old_toc);
         assert_eq!(
             parse_toc_version(&fs::read_to_string(&toc_path).unwrap()),
-            Some("0.9.0".to_string())
+            Some("1.0.0".to_string())
         );
         assert_eq!(
             detect_status(&addons),
             BridgeStatus::UpdateAvailable {
-                installed: "0.9.0".to_string(),
+                installed: "1.0.0".to_string(),
                 bundled: bundled_version(),
             }
         );
@@ -418,13 +383,13 @@ mod tests {
         assert_eq!(fs::read_to_string(&lua_path).unwrap(), old_lua);
 
         let ver = install_to(&addons).expect("retry after dropping lock should succeed");
-        assert_eq!(ver, "1.0.0");
+        assert_eq!(ver, "1.0.1");
         assert_eq!(fs::read_to_string(&toc_path).unwrap(), EMBEDDED_TOC);
         assert_eq!(fs::read_to_string(&lua_path).unwrap(), EMBEDDED_LUA);
         assert_eq!(
             detect_status(&addons),
             BridgeStatus::Installed {
-                version: "1.0.0".to_string(),
+                version: "1.0.1".to_string(),
             }
         );
         for entry in fs::read_dir(&addon_dir).unwrap() {
@@ -432,7 +397,7 @@ mod tests {
             assert!(!name.contains(".tmp."), "unexpected temp file left behind: {name}");
         }
 
-        let _ = fs::remove_dir_all(&addons);
+        cleanup_temp_addons(&addons);
     }
 
     #[test]
@@ -442,7 +407,7 @@ mod tests {
         fs::create_dir_all(&addon_dir).unwrap();
 
         fs::write(addon_dir.join(TOC_FILE_NAME), EMBEDDED_TOC).unwrap();
-        fs::write(addon_dir.join(LUA_FILE_NAME), "-- stale 1.0.0 NemBlitzBridge lua\n").unwrap();
+        fs::write(addon_dir.join(LUA_FILE_NAME), "-- stale 1.0.1 NemBlitzBridge lua\n").unwrap();
 
         assert_eq!(
             detect_status(&addons),
@@ -452,7 +417,7 @@ mod tests {
             }
         );
 
-        let _ = fs::remove_dir_all(&addons);
+        cleanup_temp_addons(&addons);
     }
 
     #[cfg(windows)]
@@ -464,7 +429,7 @@ mod tests {
         let addon_dir = addons.join(ADDON_DIR_NAME);
         fs::create_dir_all(&addon_dir).unwrap();
 
-        let stale_lua = "-- stale locked 1.0.0 NemBlitzBridge lua\n";
+        let stale_lua = "-- stale locked 1.0.1 NemBlitzBridge lua\n";
         let toc_path = addon_dir.join(TOC_FILE_NAME);
         let lua_path = addon_dir.join(LUA_FILE_NAME);
         fs::write(&toc_path, EMBEDDED_TOC).unwrap();
@@ -473,8 +438,8 @@ mod tests {
         assert_eq!(
             detect_status(&addons),
             BridgeStatus::UpdateAvailable {
-                installed: "1.0.0".to_string(),
-                bundled: "1.0.0".to_string(),
+                installed: "1.0.1".to_string(),
+                bundled: "1.0.1".to_string(),
             }
         );
 
@@ -494,8 +459,8 @@ mod tests {
         assert_eq!(
             detect_status(&addons),
             BridgeStatus::UpdateAvailable {
-                installed: "1.0.0".to_string(),
-                bundled: "1.0.0".to_string(),
+                installed: "1.0.1".to_string(),
+                bundled: "1.0.1".to_string(),
             }
         );
         for entry in fs::read_dir(&addon_dir).unwrap() {
@@ -507,13 +472,13 @@ mod tests {
         assert_eq!(fs::read_to_string(&lua_path).unwrap(), stale_lua);
 
         let ver = install_to(&addons).expect("retry after dropping lock should succeed");
-        assert_eq!(ver, "1.0.0");
+        assert_eq!(ver, "1.0.1");
         assert_eq!(fs::read_to_string(&toc_path).unwrap(), EMBEDDED_TOC);
         assert_eq!(fs::read_to_string(&lua_path).unwrap(), EMBEDDED_LUA);
         assert_eq!(
             detect_status(&addons),
             BridgeStatus::Installed {
-                version: "1.0.0".to_string(),
+                version: "1.0.1".to_string(),
             }
         );
         for entry in fs::read_dir(&addon_dir).unwrap() {
@@ -521,7 +486,7 @@ mod tests {
             assert!(!name.contains(".tmp."), "unexpected temp file left behind: {name}");
         }
 
-        let _ = fs::remove_dir_all(&addons);
+        cleanup_temp_addons(&addons);
     }
 
     #[test]
@@ -532,5 +497,91 @@ mod tests {
         assert!(short.contains('…'));
         assert!(short.ends_with(r"Interface\AddOns"));
         assert_eq!(truncate_path_middle(Path::new("/a/b"), 36), "/a/b");
+    }
+
+    #[test]
+    fn install_to_rejects_non_wow_directory_and_creates_nothing() {
+        let empty = std::env::temp_dir().join(format!(
+            "nbc_bridge_empty_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&empty).unwrap();
+
+        // Direct empty temp dir must fail and leave directory empty.
+        assert!(install_to(&empty).is_err());
+        assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
+
+        // Normalized non-WoW path (`<empty>/_retail_/Interface/AddOns`) must also fail and create nothing.
+        let normalized = platform::normalize_addons_choice(&empty);
+        assert!(install_to(&normalized).is_err());
+        assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
+
+        let _ = fs::remove_dir_all(&empty);
+    }
+
+    #[test]
+    fn newer_installed_addon_reports_newer_and_refuses_downgrade() {
+        let addons = unique_temp_dir("newer_guard");
+        let addon_dir = addons.join(ADDON_DIR_NAME);
+        fs::create_dir_all(&addon_dir).unwrap();
+
+        let newer_toc = EMBEDDED_TOC.replace(&bundled_version(), "9.9.9");
+        let newer_lua = "-- future 9.9.9 NemBlitzBridge lua\n";
+        let toc_path = addon_dir.join(TOC_FILE_NAME);
+        let lua_path = addon_dir.join(LUA_FILE_NAME);
+        fs::write(&toc_path, &newer_toc).unwrap();
+        fs::write(&lua_path, newer_lua).unwrap();
+
+        assert_eq!(
+            detect_status(&addons),
+            BridgeStatus::Newer {
+                installed: "9.9.9".to_string(),
+                bundled: bundled_version(),
+            }
+        );
+
+        let err = install_to(&addons).expect_err("install_to must refuse to downgrade newer addon");
+        assert!(err.contains("9.9.9"), "error should mention newer installed version: {err}");
+        assert_eq!(fs::read_to_string(&toc_path).unwrap(), newer_toc);
+        assert_eq!(fs::read_to_string(&lua_path).unwrap(), newer_lua);
+
+        cleanup_temp_addons(&addons);
+    }
+
+    #[test]
+    fn crlf_and_lf_lua_payloads_both_report_installed() {
+        let addons = unique_temp_dir("eol_norm");
+        let addon_dir = addons.join(ADDON_DIR_NAME);
+        fs::create_dir_all(&addon_dir).unwrap();
+
+        let lf_lua = EMBEDDED_LUA.replace("\r\n", "\n");
+        let crlf_lua = lf_lua.replace('\n', "\r\n");
+        assert_ne!(lf_lua.as_bytes(), crlf_lua.as_bytes());
+
+        fs::write(addon_dir.join(TOC_FILE_NAME), EMBEDDED_TOC).unwrap();
+
+        // LF payload -> Installed
+        fs::write(addon_dir.join(LUA_FILE_NAME), lf_lua.as_bytes()).unwrap();
+        assert_eq!(
+            detect_status(&addons),
+            BridgeStatus::Installed {
+                version: bundled_version(),
+            }
+        );
+
+        // CRLF payload -> Installed
+        fs::write(addon_dir.join(LUA_FILE_NAME), crlf_lua.as_bytes()).unwrap();
+        assert_eq!(
+            detect_status(&addons),
+            BridgeStatus::Installed {
+                version: bundled_version(),
+            }
+        );
+
+        cleanup_temp_addons(&addons);
     }
 }

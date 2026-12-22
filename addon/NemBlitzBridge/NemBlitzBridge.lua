@@ -39,6 +39,13 @@ local KNOCK_SPECS = {
     [262] = true,                               -- Ele Shaman (Thunderstorm)
 }
 
+local MODIFIER_KEYS = {
+    LCTRL = true, RCTRL = true,
+    LSHIFT = true, RSHIFT = true,
+    LALT = true, RALT = true,
+    LMETA = true, RMETA = true,
+}
+
 local function isSecret(v)
     return issecretvalue and issecretvalue(v)
 end
@@ -75,7 +82,7 @@ local function buildSpecLookup()
 end
 
 local function detectMap()
-    local name, instanceType, _, _, _, _, _, instanceID = GetInstanceInfo()
+    local name, _, _, _, _, _, _, instanceID = GetInstanceInfo()
     if instanceID and MAP_BY_ID[instanceID] then
         return MAP_BY_ID[instanceID]
     end
@@ -87,7 +94,18 @@ local function detectMap()
             end
         end
     end
-    return instanceType == "pvp" and "AB" or nil
+    return nil
+end
+
+local function isMatchEngaged()
+    if C_PvP and C_PvP.GetActiveMatchState then
+        local state = C_PvP.GetActiveMatchState()
+        local engaged = (Enum and Enum.PvPMatchState and Enum.PvPMatchState.Engaged) or 3
+        if state and not isSecret(state) and state >= engaged then
+            return true
+        end
+    end
+    return false
 end
 
 local function detectSide()
@@ -104,7 +122,6 @@ end
 -- Inspect cache for raid1..raid8 fallback when scoreboard is secret or empty.
 local inspectSpecByGUID = {}
 local inspectQueue = {}
-local inspectingGUID = nil
 local lastInspectAt = 0
 
 local function getSelfSpecID()
@@ -135,7 +152,10 @@ end
 
 local function buildExportString(forceMap)
     buildSpecLookup()
-    local mapCode = forceMap or detectMap() or "AB"
+    local mapCode = forceMap or detectMap()
+    if not mapCode then
+        return nil, 0, false
+    end
     local sideCode = detectSide()
     local myFactionNum = (sideCode == "A") and 1 or 0
 
@@ -233,6 +253,10 @@ editBox:SetPoint("TOPLEFT", 14, -46)
 editBox:SetAutoFocus(false)
 editBox:SetFontObject(ChatFontNormal)
 
+frame:SetScript("OnHide", function()
+    editBox:ClearFocus()
+end)
+
 local refreshBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
 refreshBtn:SetSize(84, 22)
 refreshBtn:SetPoint("BOTTOMLEFT", 12, 10)
@@ -244,14 +268,27 @@ closeBtn:SetPoint("BOTTOMRIGHT", -12, 10)
 closeBtn:SetText("Close")
 closeBtn:SetScript("OnClick", function() frame:Hide() end)
 
+local lastPayload = ""
+
 local function refreshUI(forceMap, focusBox)
     local payload, count, fromBoard = buildExportString(forceMap)
     local hadFocus = editBox:HasFocus()
+    if not payload then
+        lastPayload = ""
+        editBox:SetText("")
+        editBox:ClearFocus()
+        statusText:SetText("Not a Blitz map")
+        return
+    end
+    lastPayload = payload
     editBox:SetText(payload)
     local src = fromBoard and "scoreboard" or "inspect"
     statusText:SetText(string.format("%d/8 specs (%s) - press Ctrl+C to send to Blitz Caller", count, src))
-    if focusBox or hadFocus or count == 8 then
+    if focusBox then
         editBox:SetFocus()
+        editBox:SetCursorPosition(0)
+        editBox:HighlightText()
+    elseif hadFocus then
         editBox:SetCursorPosition(0)
         editBox:HighlightText()
     end
@@ -271,14 +308,31 @@ editBox:SetScript("OnMouseUp", function(self)
     self:SetCursorPosition(0)
     self:HighlightText()
 end)
+editBox:SetScript("OnTextChanged", function(self, userInput)
+    if userInput and self:GetText() ~= lastPayload then
+        self:SetText(lastPayload)
+        if self:HasFocus() then
+            self:SetCursorPosition(0)
+            self:HighlightText()
+        end
+    end
+end)
 editBox:SetScript("OnEscapePressed", function() frame:Hide() end)
 editBox:SetScript("OnKeyDown", function(self, key)
-    if key == "C" and IsControlKeyDown() then
-        self:HighlightText()
-        statusText:SetText("|cFF4CD964Copied! Auto-importing into Nem: Blitz Caller...|r")
-        C_Timer.After(0.45, function()
-            if frame:IsShown() then frame:Hide() end
-        end)
+    local copyMod = (IsControlKeyDown and IsControlKeyDown())
+        or (IsMetaKeyDown and IsMetaKeyDown())
+    if key == "C" and copyMod then
+        if lastPayload ~= "" then
+            self:HighlightText()
+            statusText:SetText("|cFF4CD964Copied! Auto-importing into Nem: Blitz Caller...|r")
+            C_Timer.After(0.45, function()
+                if frame:IsShown() then frame:Hide() end
+            end)
+        end
+        return
+    end
+    if not MODIFIER_KEYS[key] then
+        self:ClearFocus()
     end
 end)
 
@@ -288,6 +342,8 @@ ev:RegisterEvent("PLAYER_ENTERING_WORLD")
 ev:RegisterEvent("UPDATE_BATTLEFIELD_SCORE")
 ev:RegisterEvent("INSPECT_READY")
 ev:RegisterEvent("GROUP_ROSTER_UPDATE")
+ev:RegisterEvent("PVP_MATCH_STATE_CHANGED")
+ev:RegisterEvent("PVP_MATCH_ACTIVE")
 
 local function stepInspectQueue()
     if #inspectQueue == 0 then return end
@@ -298,7 +354,6 @@ local function stepInspectQueue()
         if UnitExists(unit) and CanInspect(unit) then
             local guid = UnitGUID(unit)
             if guid and not isSecret(guid) and not inspectSpecByGUID[guid] then
-                inspectingGUID = guid
                 lastInspectAt = now
                 NotifyInspect(unit)
                 return
@@ -307,7 +362,7 @@ local function stepInspectQueue()
     end
 end
 
-ev:SetScript("OnUpdate", function(_, elapsed)
+ev:SetScript("OnUpdate", function()
     if #inspectQueue > 0 then
         stepInspectQueue()
     end
@@ -318,11 +373,11 @@ ev:SetScript("OnEvent", function(_, event, arg1)
         wipe(inspectSpecByGUID)
         local mapCode = detectMap()
         local isPvP = select(2, GetInstanceInfo()) == "pvp"
-        if isPvP and mapCode then
+        if isPvP and mapCode and not isMatchEngaged() then
             if RequestBattlefieldScoreData then RequestBattlefieldScoreData() end
             queueRaidInspects()
             C_Timer.After(1.5, function()
-                if select(2, GetInstanceInfo()) == "pvp" then
+                if select(2, GetInstanceInfo()) == "pvp" and detectMap() and not isMatchEngaged() then
                     if RequestBattlefieldScoreData then RequestBattlefieldScoreData() end
                     frame:Show()
                     refreshUI(nil, true)
@@ -331,12 +386,17 @@ ev:SetScript("OnEvent", function(_, event, arg1)
         else
             frame:Hide()
         end
+    elseif event == "PVP_MATCH_STATE_CHANGED" or event == "PVP_MATCH_ACTIVE" then
+        if isMatchEngaged() and frame:IsShown() then
+            editBox:ClearFocus()
+            frame:Hide()
+        end
     elseif event == "UPDATE_BATTLEFIELD_SCORE" then
         if frame:IsShown() then
             refreshUI(nil, false)
         end
     elseif event == "GROUP_ROSTER_UPDATE" then
-        if select(2, GetInstanceInfo()) == "pvp" then
+        if select(2, GetInstanceInfo()) == "pvp" and detectMap() then
             queueRaidInspects()
         end
     elseif event == "INSPECT_READY" then
@@ -346,19 +406,21 @@ ev:SetScript("OnEvent", function(_, event, arg1)
             local count = IsInRaid() and n or math.max(0, n - 1)
             for i = 1, math.min(count, 8) do
                 local unit = unitPrefix .. i
-                if UnitExists(unit) and UnitGUID(unit) == arg1 then
-                    local specID = C_SpecializationInfo and C_SpecializationInfo.GetInspectSpecialization
-                        and C_SpecializationInfo.GetInspectSpecialization(unit)
-                        or (GetInspectSpecialization and GetInspectSpecialization(unit))
-                    if specID and not isSecret(specID) and specID > 0 then
-                        inspectSpecByGUID[arg1] = specID
-                        if frame:IsShown() then refreshUI(nil, false) end
+                if UnitExists(unit) then
+                    local guid = UnitGUID(unit)
+                    if guid and not isSecret(guid) and guid == arg1 then
+                        local specID = C_SpecializationInfo and C_SpecializationInfo.GetInspectSpecialization
+                            and C_SpecializationInfo.GetInspectSpecialization(unit)
+                            or (GetInspectSpecialization and GetInspectSpecialization(unit))
+                        if specID and not isSecret(specID) and specID > 0 then
+                            inspectSpecByGUID[arg1] = specID
+                            if frame:IsShown() then refreshUI(nil, false) end
+                        end
+                        break
                     end
-                    break
                 end
             end
         end
-        inspectingGUID = nil
     end
 end)
 
@@ -374,8 +436,10 @@ SlashCmdList["NEMBLITZBRIDGE"] = function(msg)
     if frame:IsShown() then
         frame:Hide()
     else
-        if RequestBattlefieldScoreData then RequestBattlefieldScoreData() end
-        queueRaidInspects()
+        if detectMap() then
+            if RequestBattlefieldScoreData then RequestBattlefieldScoreData() end
+            queueRaidInspects()
+        end
         frame:Show()
         refreshUI(nil, true)
     end

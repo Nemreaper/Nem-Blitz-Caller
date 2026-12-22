@@ -1,10 +1,15 @@
 //! Cross-platform paths, system font candidates, and OS conventions (Windows & macOS).
 
 use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const APP_DIR_NAME: &str = "NemBlitzCaller";
 pub const PREFS_FILE_NAME: &str = "prefs.txt";
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Display label for the primary command modifier (`Cmd` on macOS, `Ctrl` elsewhere).
 pub const CMD_KEY_LABEL: &str = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
@@ -148,6 +153,177 @@ pub fn normalize_addons_choice(path: &Path) -> PathBuf {
         return path.join("Interface").join("AddOns");
     }
     wow_retail_addons_dir(path)
+}
+
+/// Validates that `addons_dir` points to a real WoW `Interface/AddOns` target:
+/// - path must end with `Interface/AddOns` (case-insensitive), AND
+/// - the parent of `Interface` (the WoW flavor directory, e.g. `_retail_`) must already exist,
+///   and either have a WoW flavor name (`_retail_`, `_ptr_`, etc.) or already contain `Interface`.
+pub fn is_valid_wow_addons_dir(addons_dir: &Path) -> bool {
+    let is_addons = addons_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("AddOns"));
+    if !is_addons {
+        return false;
+    }
+    let Some(interface_dir) = addons_dir.parent() else {
+        return false;
+    };
+    let is_interface = interface_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("Interface"));
+    if !is_interface {
+        return false;
+    }
+    let Some(flavor_dir) = interface_dir.parent() else {
+        return false;
+    };
+    if !flavor_dir.is_dir() {
+        return false;
+    }
+    let has_flavor_name = flavor_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(is_wow_flavor_name);
+    has_flavor_name || interface_dir.is_dir()
+}
+
+/// Resolves startup `(custom_addons_dir, detected_addons_dir)`.
+/// Keeps `saved` and skips probing fixed drive paths when `saved` already passes validation;
+/// otherwise discards the stale saved path and falls back to `detect()`.
+pub fn resolve_startup_addons_dirs<F>(
+    saved: Option<PathBuf>,
+    detect: F,
+) -> (Option<PathBuf>, Option<PathBuf>)
+where
+    F: FnOnce() -> Option<PathBuf>,
+{
+    if let Some(dir) = saved
+        && is_valid_wow_addons_dir(&dir)
+    {
+        return (Some(dir), None);
+    }
+    (None, detect())
+}
+
+#[cfg(windows)]
+fn replace_file_atomic(tmp: &Path, dest: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(
+            lp_existing_file_name: *const u16,
+            lp_new_file_name: *const u16,
+            dw_flags: u32,
+        ) -> i32;
+    }
+
+    let to_wide = |p: &Path| -> Vec<u16> {
+        p.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+    };
+    let src = to_wide(tmp);
+    let dst = to_wide(dest);
+
+    let ok = unsafe {
+        MoveFileExW(
+            src.as_ptr(),
+            dst.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(windows))]
+fn replace_file_atomic(tmp: &Path, dest: &Path) -> std::io::Result<()> {
+    fs::rename(tmp, dest)
+}
+
+/// Writes `contents` to a temporary sibling file, flushes it to disk, and atomically replaces
+/// `target_dir/file_name`, leaving any existing file untouched on error.
+pub fn write_file_atomic(target_dir: &Path, file_name: &str, contents: &[u8]) -> Result<(), String> {
+    let dest = target_dir.join(file_name);
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = target_dir.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = File::create(&tmp)?;
+        f.write_all(contents)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Failed to write {file_name}: {e}"));
+    }
+
+    if let Err(err) = replace_file_atomic(&tmp, &dest) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Failed to install {file_name}: {err}"));
+    }
+    Ok(())
+}
+
+/// Returns the OS clipboard change counter when supported (`GetClipboardSequenceNumber` on Windows,
+/// `NSPasteboard.changeCount` on macOS), or `None` when unavailable.
+#[cfg(windows)]
+pub fn clipboard_sequence_number() -> Option<u64> {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetClipboardSequenceNumber() -> u32;
+    }
+    let seq = unsafe { GetClipboardSequenceNumber() };
+    (seq != 0).then_some(u64::from(seq))
+}
+
+/// Returns the OS clipboard change counter when supported (`GetClipboardSequenceNumber` on Windows,
+/// `NSPasteboard.changeCount` on macOS), or `None` when unavailable.
+#[cfg(target_os = "macos")]
+pub fn clipboard_sequence_number() -> Option<u64> {
+    use std::ffi::{c_char, c_void};
+
+    #[link(name = "AppKit", kind = "framework")]
+    #[link(name = "objc")]
+    unsafe extern "C" {
+        fn objc_getClass(name: *const c_char) -> *mut c_void;
+        fn sel_registerName(name: *const c_char) -> *mut c_void;
+        fn objc_msgSend();
+    }
+
+    unsafe {
+        let cls = objc_getClass(c"NSPasteboard".as_ptr());
+        if cls.is_null() {
+            return None;
+        }
+        let sel_general = sel_registerName(c"generalPasteboard".as_ptr());
+        let msg_ptr: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
+            std::mem::transmute(objc_msgSend as *const ());
+        let pb = msg_ptr(cls, sel_general);
+        if pb.is_null() {
+            return None;
+        }
+        let sel_count = sel_registerName(c"changeCount".as_ptr());
+        let msg_int: unsafe extern "C" fn(*mut c_void, *mut c_void) -> isize =
+            std::mem::transmute(objc_msgSend as *const ());
+        Some(msg_int(pb, sel_count) as u64)
+    }
+}
+
+/// Returns the OS clipboard change counter when supported (`GetClipboardSequenceNumber` on Windows,
+/// `NSPasteboard.changeCount` on macOS), or `None` when unavailable.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn clipboard_sequence_number() -> Option<u64> {
+    None
 }
 
 /// Resolves the first existing Retail `Interface/AddOns` directory from a list of WoW install roots.
@@ -382,10 +558,96 @@ mod tests {
         assert_eq!(detected, Some(b_addons));
 
         // If only bare `_retail_` exists, still resolves its AddOns path.
-        let detected_bare = detect_wow_retail_addons_dir_from(&[root_a.clone()]);
+        let detected_bare = detect_wow_retail_addons_dir_from(std::slice::from_ref(&root_a));
         assert_eq!(detected_bare, Some(wow_retail_addons_dir(&root_a)));
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn is_valid_wow_addons_dir_requires_existing_flavor_folder() {
+        let base = std::env::temp_dir().join(format!(
+            "nbc_platform_valid_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+
+        // Empty non-WoW directory and its normalized path must both fail.
+        assert!(!is_valid_wow_addons_dir(&base));
+        assert!(!is_valid_wow_addons_dir(&normalize_addons_choice(&base)));
+
+        // Existing `_retail_` folder passes even before `Interface/AddOns` is created.
+        let wow_root = base.join("WoW");
+        std::fs::create_dir_all(wow_root.join("_retail_")).unwrap();
+        assert!(is_valid_wow_addons_dir(&wow_retail_addons_dir(&wow_root)));
+
+        // Existing `_ptr_` folder also passes.
+        std::fs::create_dir_all(wow_root.join("_ptr_")).unwrap();
+        assert!(is_valid_wow_addons_dir(
+            &wow_root.join("_ptr_").join("Interface").join("AddOns")
+        ));
+
+        // Legacy/custom folder with an existing `Interface` dir passes.
+        let custom_root = base.join("CustomWoW");
+        std::fs::create_dir_all(custom_root.join("Interface")).unwrap();
+        assert!(is_valid_wow_addons_dir(
+            &custom_root.join("Interface").join("AddOns")
+        ));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_startup_addons_dirs_skips_probe_when_saved_valid_and_falls_back_when_stale() {
+        let base = std::env::temp_dir().join(format!(
+            "nbc_platform_startup_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let valid_root = base.join("ValidWoW");
+        std::fs::create_dir_all(valid_root.join("_retail_")).unwrap();
+        let valid_addons = wow_retail_addons_dir(&valid_root);
+
+        let detected_root = base.join("DetectedWoW");
+        std::fs::create_dir_all(detected_root.join("_retail_")).unwrap();
+        let detected_addons = wow_retail_addons_dir(&detected_root);
+
+        // Valid saved path skips auto-detection probe (B16).
+        let mut probed = false;
+        let (custom, detected) = resolve_startup_addons_dirs(Some(valid_addons.clone()), || {
+            probed = true;
+            Some(detected_addons.clone())
+        });
+        assert!(!probed, "valid saved path must skip drive probing");
+        assert_eq!(custom, Some(valid_addons));
+        assert_eq!(detected, None);
+
+        // Stale saved path falls back to auto-detection (B5).
+        let stale = base.join("MissingWoW").join("_retail_").join("Interface").join("AddOns");
+        let mut probed_stale = false;
+        let (custom, detected) = resolve_startup_addons_dirs(Some(stale), || {
+            probed_stale = true;
+            Some(detected_addons.clone())
+        });
+        assert!(probed_stale, "stale saved path must trigger auto-detection fallback");
+        assert_eq!(custom, None);
+        assert_eq!(detected, Some(detected_addons));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_clipboard_sequence_number_is_available() {
+        let seq = clipboard_sequence_number();
+        assert!(seq.is_some(), "GetClipboardSequenceNumber should return non-zero on Windows desktop");
     }
 
     #[test]
