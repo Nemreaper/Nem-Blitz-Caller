@@ -147,6 +147,85 @@ impl Team {
         sm.unknown = MAX_TEAM - self.len();
         sm
     }
+
+    /// Summarizes known enemy specs from the 7th NBC1 field (`enemy_specs`).
+    /// When `enemy_specs` is empty (unknown), all counts are 0 and threat flags are false.
+    pub fn enemy_summary(&self) -> EnemySummary {
+        let mut es = EnemySummary { known: self.enemy_specs.len(), ..Default::default() };
+        let mut has_mobile_healer = false;
+        let mut has_priest_healer = false;
+        for &id in &self.enemy_specs {
+            let s = spec(id);
+            match s.role {
+                Role::Tank => es.tanks += 1,
+                Role::Healer => es.healers += 1,
+                Role::Melee => es.melee += 1,
+                Role::Ranged => es.ranged += 1,
+            }
+            if matches!(
+                s.wow_spec_id,
+                252 | 251 | 265 | 267 | 258 | 102 | 262 | 1467 | 1480 | 72
+            ) {
+                es.rot_cleave += 1;
+            }
+            if matches!(s.wow_spec_id, 1468 | 270 | 104 | 73 | 268 | 581) {
+                es.mobile_fc = true;
+            }
+            if matches!(s.wow_spec_id, 1468 | 270) {
+                has_mobile_healer = true;
+            }
+            if matches!(s.wow_spec_id, 256 | 257) {
+                has_priest_healer = true;
+            }
+        }
+        es.sustain = has_mobile_healer && has_priest_healer;
+        es
+    }
+}
+
+/// Enemy comp summary built from `Team::enemy_specs` (7th NBC1 field).
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct EnemySummary {
+    pub known: usize,
+    pub tanks: usize,
+    pub healers: usize,
+    pub melee: usize,
+    pub ranged: usize,
+    pub rot_cleave: usize,
+    pub mobile_fc: bool,
+    pub sustain: bool,
+}
+
+impl EnemySummary {
+    /// T3: mobile or tank flag carrier (Pres, MW, Guardian, Prot War, Brew, Veng DH).
+    pub fn has_mobile_fc(&self) -> bool {
+        self.mobile_fc
+    }
+
+    /// T4: 3+ rot/cleave deathball specs.
+    pub fn is_rot_cleave(&self) -> bool {
+        self.rot_cleave >= 3
+    }
+
+    /// T5: 4+ melee DPS specs.
+    pub fn is_melee_rush(&self) -> bool {
+        self.melee >= 4
+    }
+
+    /// T6: 4+ ranged DPS specs.
+    pub fn is_caster_cleave(&self) -> bool {
+        self.ranged >= 4
+    }
+
+    /// T7: Pres Evoker or MW Monk paired with Disc or Holy Priest.
+    pub fn is_sustain(&self) -> bool {
+        self.sustain
+    }
+
+    /// T8: at least one tank spec in enemy_specs.
+    pub fn is_tank_lobby(&self) -> bool {
+        self.tanks >= 1
+    }
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -446,5 +525,51 @@ mod tests {
         assert_eq!(p.take(|_| true, |_| 0), Some(1));
         assert_eq!(p.take(|_| true, |_| 0), Some(2));
         assert_eq!(p.take(|_| true, |_| 0), None);
+    }
+
+    #[test]
+    fn enemy_summary_detects_t3_through_t8_and_stays_empty_when_unknown() {
+        let mut t = Team::from_ids(&[id("Resto Druid")]);
+        let unknown = t.enemy_summary();
+        assert_eq!(unknown.known, 0);
+        assert!(!unknown.has_mobile_fc());
+        assert!(!unknown.is_rot_cleave());
+        assert!(!unknown.is_melee_rush());
+        assert!(!unknown.is_caster_cleave());
+        assert!(!unknown.is_sustain());
+        assert!(!unknown.is_tank_lobby());
+
+        // T4 rot/cleave needs 3+ of the 10 rot/cleave specs.
+        t.enemy_specs = vec![id("Unholy DK"), id("Aff Lock")];
+        assert!(!t.enemy_summary().is_rot_cleave());
+        t.enemy_specs.push(id("Shadow Priest"));
+        assert!(t.enemy_summary().is_rot_cleave());
+
+        // T5 melee rush needs 4+ melee DPS (tanks do not count).
+        t.enemy_specs = vec![id("Arms Warrior"), id("Fury Warrior"), id("Ret Pally"), id("Prot Warrior")];
+        assert!(!t.enemy_summary().is_melee_rush());
+        assert!(t.enemy_summary().is_tank_lobby());
+        t.enemy_specs.push(id("Sub Rogue"));
+        assert!(t.enemy_summary().is_melee_rush());
+
+        // T6 caster cleave needs 4+ ranged DPS (healers do not count).
+        t.enemy_specs = vec![id("Frost Mage"), id("MM Hunter"), id("Balance Druid"), id("Disc Priest")];
+        assert!(!t.enemy_summary().is_caster_cleave());
+        t.enemy_specs.push(id("Devourer DH"));
+        assert!(t.enemy_summary().is_caster_cleave());
+
+        // T7 sustain requires (Pres or MW) AND (Disc or Holy Priest).
+        t.enemy_specs = vec![id("Pres Evoker"), id("MW Monk")];
+        assert!(!t.enemy_summary().is_sustain());
+        t.enemy_specs = vec![id("Disc Priest"), id("Holy Priest")];
+        assert!(!t.enemy_summary().is_sustain());
+        t.enemy_specs = vec![id("MW Monk"), id("Holy Priest")];
+        assert!(t.enemy_summary().is_sustain());
+        assert!(t.enemy_summary().has_mobile_fc());
+
+        // T8 tank lobby triggers on any tank (including slow tanks not in T3 like Blood DK / Prot Pally).
+        t.enemy_specs = vec![id("Blood DK")];
+        assert!(t.enemy_summary().is_tank_lobby());
+        assert!(!t.enemy_summary().has_mobile_fc());
     }
 }

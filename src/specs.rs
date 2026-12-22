@@ -172,7 +172,7 @@ pub static SPECS: [Spec; SPEC_COUNT] = [
     s(269,  Monk,        "Windwalker",    "WW Monk",        Melee,  0, 3, 2, 2, 1, 3, 1, 2, No),
     s(65,   Paladin,     "Holy",          "Holy Pally",     Healer, 0, 1, 1, 2, 0, 0, 2, 1, No),
     s(66,   Paladin,     "Protection",    "Prot Pally",     Tank,   0, 2, 2, 3, 0, 0, 2, 2, No),
-    s(70,   Paladin,     "Retribution",   "Ret Pally",      Melee,  0, 1, 1, 2, 1, 0, 1, 3, No),
+    s(70,   Paladin,     "Retribution",   "Ret Pally",      Melee,  0, 1, 1, 3, 1, 0, 1, 3, No),
     s(256,  Priest,      "Discipline",    "Disc Priest",    Healer, 0, 2, 1, 2, 0, 1, 1, 1, Ally),  // Leap of Faith
     s(257,  Priest,      "Holy",          "Holy Priest",    Healer, 0, 2, 1, 2, 0, 1, 1, 1, Ally),  // Leap of Faith
     s(258,  Priest,      "Shadow",        "Shadow Priest",  Ranged, 0, 2, 1, 2, 0, 1, 2, 2, Ally),  // Leap of Faith

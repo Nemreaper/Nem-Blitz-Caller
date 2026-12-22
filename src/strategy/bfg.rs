@@ -19,6 +19,7 @@ pub fn plan(side: Side, team: &Team) -> MapPlan {
         mid: vec![
             c("Hold", "Once WW is ours, 2 sit each base and the rest float. If WW drops, regroup and retake fast or we lose."),
             c("Count", format!("If fewer than 7 are at WW, someone's heading to {home_short}. Watch for stealth rune ninjas on home.")),
+            c("Ninja", "They're immune after 2 of the same CC, so start the cap on the first one."),
             c("Routes", "Mount straight to WW and stay together. If they get there first, spin the flag until all 7 arrive."),
         ],
         quick: vec![

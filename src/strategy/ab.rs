@@ -24,6 +24,7 @@ pub fn plan(side: Side, team: &Team) -> MapPlan {
         mid: vec![
             c("Timers", "Watch the node timers and get back 10-15s before ours goes neutral. First team standing there keeps it."),
             c("Rotate", "Don't sit on a shielded node, it can't be touched for 45s. Never leave during the 30s assault, mount up and rotate fast."),
+            c("Ninja", "They're immune after 2 of the same CC, so start the cap on the first one."),
             c("Count", fourth),
         ],
         quick: vec![

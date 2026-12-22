@@ -2,6 +2,18 @@
 
 All notable changes to **Nem: Blitz Caller** are documented in this file.
 
+## [0.8.0] - 2026-12-22
+
+### Enemy Comp Detection & Counter Callouts
+- Added enemy archetype detection across 6 threat profiles (mobile/tank FC, rot/cleave deathball, melee rush, caster cleave, high-sustain healer pair, and tank lobby) with map-aware single-line counter Notes that stay within the 255-byte chat budget.
+
+### Midnight Season 2 Map & Role Upgrades
+- **Node Sitter Priority:** Updated Retribution Paladin sitter priority across node maps and deduplicated overlapping Bubble/BoP defensive callouts.
+- **Node Cap Reminders:** Added the 2-CC diminishing-returns node cap reminder across Arathi Basin, Battle for Gilneas, and Deepwind Gorge.
+- **Eye of the Storm:** Added solo-tank mid flag-denial assignment and refined opener and mid-game callouts.
+- **Temple of Kotmogu:** Updated the 2-near-orb opening and low-carrier callouts to align cleanly with cleave Notes.
+- **WSG, Twin Peaks & Deephaul Ravine:** Refined map callouts for clearer mid-game execution and synced the underlying Midnight Season 2 strategy briefs.
+
 ## [0.7.0] - 2026-12-22
 
 ### NemBlitzBridge (v1.0.2)

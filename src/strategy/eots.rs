@@ -20,7 +20,7 @@ pub fn plan(side: Side, team: &Team) -> MapPlan {
         ],
         assignments,
         mid: vec![
-            c("Tower rule", "3 towers beats any flag race. Hold the flag instead of capping at 1 tower, and never leave both home towers empty."),
+            c("Tower rule", "3 towers wins if we also deny the flag. Hold the flag instead of capping at 1 tower, and never leave both home towers empty."),
             c("Edges", "Save a leap or blink for knock-offs. Knock enemies before anyone fears or disorients them."),
             c("Speed", "Bridges give a huge speed boost after the first 30s, use them to rotate between towers."),
         ],
@@ -56,6 +56,10 @@ fn build_messages(team: &Team, t1: &str, t2: &str, home: &str, enemy: &str) -> (
     let fc = take_runner(&mut p, team);
 
     let mut holders = p.take_n_sure(2, |s| dps(s) && !is_stealth(s), sitter_key);
+    if holders.len() < 2 && full {
+        // Fill remaining tower slots with DPS (including stealth) before pulling a solo tank off mid.
+        holders.extend(p.take_n(2 - holders.len(), dps, sitter_key));
+    }
     if holders.len() < 2 && full {
         holders.extend(p.take_n(2 - holders.len(), non_healer, sitter_key));
     }
@@ -114,7 +118,7 @@ fn build_messages(team: &Team, t1: &str, t2: &str, home: &str, enemy: &str) -> (
     };
     let mut assignments = vec![c("Main", main_text)];
 
-    // Msg 3 (Notes): Healers -> Enemy counter (1 cap: knocks > stealth) -> Grips.
+    // Msg 3 (Notes): Healers -> Enemy counter (1 cap: knocks > stealth > tank) -> Tank mid job -> Grips.
     let mut notes = Vec::new();
     let h = team.healers();
     match known_healers(team) {
@@ -137,6 +141,17 @@ fn build_messages(team: &Team, t1: &str, t2: &str, home: &str, enemy: &str) -> (
     }
     if let Some(ec) = enemy_note_clause(Map::Eots, team) {
         notes.push(ec);
+    }
+    if let Some(t) = rest.iter().copied().find(|&i| is_tank(team.spec(i))) {
+        notes.push(note(
+            NotePriority::MapUtility,
+            format!("{} stays mid and stops their flag pickups.", one(team, t)),
+        ));
+    } else if let Some(t) = fc.filter(|&i| is_tank(team.spec(i))) {
+        notes.push(note(
+            NotePriority::MapUtility,
+            format!("{} stops their flag pickups at mid before capping.", one(team, t)),
+        ));
     }
     // Grips come from the mid group, not the tower holders.
     if let Some(g) = grip_clause(team, &rest, Some("our FC"), Some("EFC onto our side")) {

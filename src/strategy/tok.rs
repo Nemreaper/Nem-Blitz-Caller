@@ -7,11 +7,17 @@ use crate::specs::{Class, Role, Spec};
 
 pub fn plan(_side: Side, team: &Team) -> MapPlan {
     let (open, assignments) = build_messages(team);
+    let has_paladin = !team.slots_where(|s| s.class == Class::Paladin).is_empty();
+    let orbs_rule = if !has_paladin && team.len() < MAX_TEAM {
+        "Carriers can't mount and take more damage and less healing over time. Bubble and BoP don't work on carriers."
+    } else {
+        "Carriers can't mount and take more damage and less healing over time."
+    };
     MapPlan {
         pregate: vec![
             open,
             c("Rule", "Carriers score more closer to center and killing blows score too. When a carrier dies, the orb resets to its spawn."),
-            c("Orbs", "Carriers can't mount and take more damage and less healing over time. Bubble and BoP don't work on carriers."),
+            c("Orbs", orbs_rule),
         ],
         assignments,
         mid: vec![
@@ -22,7 +28,8 @@ pub fn plan(_side: Side, team: &Team) -> MapPlan {
             c("Kill high-stack", "Kill the high-stack carrier now"),
             c("Wait at spawn", "Our carrier low - wait at spawn"),
             c("2 orbs center", "2 orbs only - hold center"),
-            c("Grab orbs first", "Grab orbs before we fight"),
+            c("2 near orbs", "Take 2 near orbs, then group"),
+            c("Low - step out", "Low carrier - walk out of center"),
             c("Carriers center", "Carriers into the center"),
             c("Die our side", "Die on our side"),
         ],
@@ -48,7 +55,7 @@ fn build_messages(team: &Team) -> (Callout, Vec<Callout>) {
         return (
             c(
                 "Open",
-                "Race orbs, win the first fight, then hold 2-3 orbs in center (never 4). Ranged grab first, everyone be ready to pick up.",
+                "Take 2 near orbs, win the first fight, then hold 2-3 orbs in center (never 4). Ranged grab first, everyone be ready to pick up.",
             ),
             Vec::new(),
         );
@@ -56,7 +63,11 @@ fn build_messages(team: &Team) -> (Callout, Vec<Callout>) {
 
     let mut p = Picker::new(team);
     let h = team.healers();
-    let want = if known_healers(team).is_some_and(|k| k <= 1) { 2 } else { 3 };
+    let thin_heals = known_healers(team).is_some_and(|k| k <= 1);
+    let heavy_cleave = team.enemy_summary().is_rot_cleave();
+    // Open with 2 near orbs (aligned with B14 and T4 rot/cleave); take a 3rd only after
+    // winning the fight when heals aren't thin and enemy comp isn't heavy rot/cleave.
+    let want = 2;
     let full = team.len() == MAX_TEAM;
 
     let mut carriers = Vec::new();
@@ -78,12 +89,18 @@ fn build_messages(team: &Team) -> (Callout, Vec<Callout>) {
         carriers.extend(p.take_n(want - carriers.len(), any, orb_key));
     }
     let more = (want - carriers.len()).min(MAX_TEAM - team.len());
-    let orb_cap = if want == 2 { "thin heals so only hold 2" } else { "hold 2-3, never 4" };
+    let orb_cap = if thin_heals {
+        "thin heals so only hold 2"
+    } else if heavy_cleave {
+        "heavy enemy cleave so only hold 2"
+    } else {
+        "2 near first, 3rd after we win fight, never 4"
+    };
     let orb_lead = match (carriers.len(), more) {
-        (0, _) => format!("2-3 ranged DPS grab orbs and stand center ({orb_cap})."),
-        (1, 0) => format!("{} grabs an orb and stands center ({orb_cap}).", cap_first(&group(team, &carriers))),
-        (_, 0) => format!("{} grab orbs and stand center ({orb_cap}).", cap_first(&group(team, &carriers))),
-        (_, m) => format!("{} and {m} ranged grab orbs and stand center ({orb_cap}).", cap_first(&group(team, &carriers))),
+        (0, _) => format!("2 ranged DPS grab near orbs and stand center ({orb_cap})."),
+        (1, 0) => format!("{} grabs a near orb and stands center ({orb_cap}).", cap_first(&group(team, &carriers))),
+        (_, 0) => format!("{} grab near orbs and stand center ({orb_cap}).", cap_first(&group(team, &carriers))),
+        (_, m) => format!("{} and {m} ranged grab near orbs and stand center ({orb_cap}).", cap_first(&group(team, &carriers))),
     };
 
     // Re-grabber will hold an orb, so prefer DPS over the tank.
@@ -110,7 +127,7 @@ fn build_messages(team: &Team) -> (Callout, Vec<Callout>) {
     };
     let mut assignments = vec![c("Main", main_text)];
 
-    // Msg 3 (Notes): Enemy counter (1 cap: stealth) -> Warlock gate -> Paladin BoP -> Grips.
+    // Msg 3 (Notes): Enemy counter (1 cap: rot > sustain > stealth) -> Warlock gate -> Paladin BoP -> Grips.
     let mut notes = Vec::new();
     if let Some(ec) = enemy_note_clause(Map::Tok, team) {
         notes.push(ec);

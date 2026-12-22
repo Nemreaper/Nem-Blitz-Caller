@@ -16,9 +16,6 @@ pub const LINE_BUDGET: usize = CHAT_LIMIT - 4;
 #[cfg(test)]
 pub const ENEMY_CLAUSE_BUDGET: usize = 75;
 
-/// T3 enemy mobile or tank flag carriers (Pres Evoker, MW Monk, Guardian, Prot Warrior, Brew, Veng DH).
-pub const ENEMY_MOBILE_FC_WOW_IDS: [u16; 6] = [1468, 270, 104, 73, 268, 581];
-
 /// Explicit priority order for Msg 3 (`Notes`) clauses so high-value tactical warnings
 /// never get displaced by lower-priority utility notes under the 251-byte budget.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -207,9 +204,7 @@ pub fn notes_callout(clauses: &[NoteClause]) -> Option<Callout> {
 
 /// True when the 7th NBC1 field (`enemy_specs`) contains a T3 mobile or tank flag carrier.
 pub fn has_enemy_mobile_fc(team: &Team) -> bool {
-    team.enemy_specs
-        .iter()
-        .any(|&id| ENEMY_MOBILE_FC_WOW_IDS.contains(&crate::specs::spec(id).wow_spec_id))
+    team.enemy_summary().has_mobile_fc()
 }
 
 /// T3 enemy mobile/tank FC counter clause for WSG and TP when `enemy_specs` is present.
@@ -267,22 +262,100 @@ pub fn enemy_knocks_clause(map: Map, team: &Team) -> Option<String> {
     }
 }
 
+/// T4 rot/cleave deathball counter clause for TOK, SSM, and DHR (requires 7th NBC1 field).
+pub fn enemy_rot_clause(map: Map, team: &Team) -> Option<String> {
+    if team.is_empty() || !team.enemy_summary().is_rot_cleave() {
+        return None;
+    }
+    match map {
+        Map::Tok => Some("Heavy enemy cleave, hold 2 orbs, carriers spread and focus one orb.".to_string()),
+        Map::Ssm => Some("Heavy enemy rot, spread on cart, burst one, leave Lava if we lose 2.".to_string()),
+        Map::Dhr => Some("Heavy enemy cleave, don't stack mid all game, go take both carts.".to_string()),
+        _ => None,
+    }
+}
+
+/// T5 melee rush / T6 caster cleave counter clause for AB, BFG, and DWG (requires 7th NBC1 field).
+pub fn enemy_lean_clause(map: Map, team: &Team) -> Option<String> {
+    if team.is_empty() || !matches!(map, Map::Ab | Map::Bfg | Map::Dwg) {
+        return None;
+    }
+    let es = team.enemy_summary();
+    if es.is_melee_rush() {
+        Some(format!(
+            "They've got {} melee, peel healers first and burn whoever dives deep.",
+            es.melee
+        ))
+    } else if es.is_caster_cleave() {
+        Some(format!(
+            "They've got {} casters, use walls, go in together and kick casts.",
+            es.ranged
+        ))
+    } else {
+        None
+    }
+}
+
+/// T7 sustain healer-pair counter clause for WSG, TP, SSM, and TOK (requires 7th NBC1 field).
+pub fn enemy_sustain_clause(map: Map, team: &Team) -> Option<String> {
+    if team.is_empty()
+        || !matches!(map, Map::Wsg | Map::Tp | Map::Ssm | Map::Tok)
+        || !team.enemy_summary().is_sustain()
+    {
+        return None;
+    }
+    Some("Strong enemy heals, CC one healer and burst the other's target.".to_string())
+}
+
+/// T8 tank lobby counter clause for EOTS (requires 7th NBC1 field).
+pub fn enemy_tank_clause(map: Map, team: &Team) -> Option<String> {
+    if team.is_empty() || map != Map::Eots || !team.enemy_summary().is_tank_lobby() {
+        return None;
+    }
+    Some("They've got a tank mid, ignore the tank and focus their healers.".to_string())
+}
+
 /// Emits at most ONE enemy counter clause per map in brief 4.3 priority order:
-/// - WSG/TP: T3 (enemy FC, highest priority) > T1 (stealth) > T2 (knocks)
-/// - AB/BFG/DWG/DHR: T1 (stealth) > T2 (knocks)
-/// - EOTS/SSM/TOK: T2 (knocks) > T1 (stealth)
+/// - WSG/TP: T3 (enemy FC, highest priority) > T1 (stealth) > T2 (knocks, TP only) > T7 (sustain)
+/// - AB/BFG/DWG: T1 (stealth) > T5/T6 (melee rush / caster cleave) > T2 (knocks, AB only)
+/// - EOTS: T2 (knocks) > T1 (stealth) > T8 (tank lobby)
+/// - SSM/TOK: T4 (rot/cleave) > T7 (sustain) > T2 (knocks, SSM only) > T1 (stealth)
+/// - DHR: T1 (stealth) > T4 (rot/cleave) > T2 (knocks)
 pub fn enemy_note_clause(map: Map, team: &Team) -> Option<NoteClause> {
     match map {
         Map::Wsg | Map::Tp => enemy_fc_clause(map, team)
             .map(|t| note(NotePriority::EnemyMatchup, t))
             .or_else(|| enemy_stealth_clause(map, team).map(|t| note(NotePriority::EnemyCounter, t)))
-            .or_else(|| enemy_knocks_clause(map, team).map(|t| note(NotePriority::EnemyCounter, t))),
-        Map::Ab | Map::Bfg | Map::Dwg | Map::Dhr => enemy_stealth_clause(map, team)
+            .or_else(|| enemy_knocks_clause(map, team).map(|t| note(NotePriority::EnemyCounter, t)))
+            .or_else(|| enemy_sustain_clause(map, team).map(|t| note(NotePriority::EnemyCounter, t))),
+        Map::Ab | Map::Bfg | Map::Dwg => enemy_stealth_clause(map, team)
             .map(|t| note(NotePriority::EnemyCounter, t))
+            .or_else(|| enemy_lean_clause(map, team).map(|t| note(NotePriority::EnemyCounter, t)))
             .or_else(|| enemy_knocks_clause(map, team).map(|t| note(NotePriority::EnemyCounter, t))),
-        Map::Eots | Map::Ssm | Map::Tok => enemy_knocks_clause(map, team)
+        Map::Eots => enemy_knocks_clause(map, team)
             .map(|t| note(NotePriority::EnemyCounter, t))
+            .or_else(|| enemy_stealth_clause(map, team).map(|t| note(NotePriority::EnemyCounter, t)))
+            .or_else(|| enemy_tank_clause(map, team).map(|t| note(NotePriority::EnemyCounter, t))),
+        Map::Ssm | Map::Tok => enemy_rot_clause(map, team)
+            .map(|t| note(NotePriority::EnemyCounter, t))
+            .or_else(|| enemy_sustain_clause(map, team).map(|t| note(NotePriority::EnemyCounter, t)))
+            .or_else(|| enemy_knocks_clause(map, team).map(|t| note(NotePriority::EnemyCounter, t)))
             .or_else(|| enemy_stealth_clause(map, team).map(|t| note(NotePriority::EnemyCounter, t))),
+        Map::Dhr => enemy_stealth_clause(map, team)
+            .map(|t| note(NotePriority::EnemyCounter, t))
+            .or_else(|| enemy_rot_clause(map, team).map(|t| note(NotePriority::EnemyCounter, t)))
+            .or_else(|| enemy_knocks_clause(map, team).map(|t| note(NotePriority::EnemyCounter, t))),
+    }
+}
+
+/// Tailors the WSG/TP carrier rule line once tank presence is known (any tank listed, or full 8-man no-tank comp).
+pub fn flag_carrier_rule(team: &Team) -> &'static str {
+    if !team.tanks().is_empty() {
+        "Tank match, so tank carries with no Empowered Carrier buff. Pop defensives early and escort."
+    } else if team.len() == MAX_TEAM {
+        "No tank match, so our FC gets Empowered Carrier (extra HP, speed, and DR when stunned)."
+    } else {
+        "Tank match means tank carries with no buff. No tank means non-tank FC gets the Empowered Carrier buff (extra HP, speed, DR when stunned)."
     }
 }
 

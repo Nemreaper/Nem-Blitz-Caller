@@ -12,7 +12,7 @@ pub fn plan(_side: Side, team: &Team) -> MapPlan {
         pregate: vec![
             open,
             c("Rule", "First to 3 caps (12m max), can only cap when our flag is home. With both flags up, carriers stack debuff every 15s and slow at 5 stacks."),
-            c("Carrier", "Tank match means tank carries with no buff. No tank means non-tank FC gets the Empowered Carrier buff (extra HP, speed, stun DR)."),
+            c("Carrier", flag_carrier_rule(team)),
             c("Tiebreak", "Tied on time means the last team to cap wins. 0-0 is a loss for both."),
         ],
         assignments,

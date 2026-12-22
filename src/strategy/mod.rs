@@ -761,19 +761,60 @@ mod tests {
             worst_cases.push(dup_named);
         }
 
-        // Clone every non-empty team with max enemy intel (stealth=3, knocks=3) and T3 enemy specs.
-        let t3_enemy: Vec<u8> = vec![id("Pres Evoker"), id("MW Monk"), id("Guardian Druid"), id("Sub Rogue"), id("Feral Druid")];
+        // Clone every non-empty team with max enemy intel (stealth=3, knocks=3) and enemy_specs
+        // profiles exercising T3, T4 (rot/cleave), T5 (melee rush), T6 (caster cleave),
+        // T7 (sustain), and T8 (tank lobby) across all 9 maps x 2 factions.
+        let enemy_profiles: [(&str, u8, u8, Vec<u8>); 7] = [
+            ("counts_only", 3, 3, vec![]),
+            (
+                "t3_and_counts",
+                3,
+                3,
+                vec![id("Pres Evoker"), id("MW Monk"), id("Guardian Druid"), id("Sub Rogue"), id("Feral Druid")],
+            ),
+            (
+                "t4_rot",
+                0,
+                0,
+                vec![id("Unholy DK"), id("Aff Lock"), id("Shadow Priest"), id("Balance Druid"), id("Disc Priest")],
+            ),
+            (
+                "t5_melee",
+                0,
+                0,
+                vec![id("Arms Warrior"), id("Fury Warrior"), id("Ret Pally"), id("Havoc DH"), id("Enh Shaman"), id("Holy Pally")],
+            ),
+            (
+                "t6_caster",
+                0,
+                0,
+                vec![id("Frost Mage"), id("Fire Mage"), id("MM Hunter"), id("Devourer DH"), id("Ele Shaman"), id("Resto Shaman")],
+            ),
+            (
+                "t7_sustain",
+                0,
+                0,
+                vec![id("Pres Evoker"), id("Disc Priest"), id("Arms Warrior"), id("Frost Mage")],
+            ),
+            (
+                "t8_tank",
+                0,
+                0,
+                vec![id("Blood DK"), id("Arms Warrior"), id("Frost Mage"), id("Holy Pally")],
+            ),
+        ];
         let with_intel: Vec<Team> = worst_cases
             .iter()
             .filter(|t| !t.is_empty())
             .cloned()
             .flat_map(|t| {
-                let mut counts_only = t.clone();
-                counts_only.enemy_stealth = 3;
-                counts_only.enemy_knocks = 3;
-                let mut with_t3 = counts_only.clone();
-                with_t3.enemy_specs = t3_enemy.clone();
-                [counts_only, with_t3]
+                enemy_profiles.iter().map(move |(_, stl, knk, specs)| {
+                    let mut c = t.clone();
+                    c.enemy_stealth = *stl;
+                    c.enemy_knocks = *knk;
+                    c.enemy_specs = specs.clone();
+                    c
+                })
             })
             .collect();
         worst_cases.extend(with_intel);
@@ -824,12 +865,14 @@ mod tests {
         }
         assert!(max_pregate_lines <= 3);
         assert!(max_line_bytes <= CHAT_LIMIT);
+        println!("max_pregate_lines={max_pregate_lines} max_line_bytes={max_line_bytes}");
     }
 
     #[test]
     fn notes_priority_budget_and_one_enemy_clause_cap() {
         use common::{
-            enemy_fc_clause, enemy_knocks_clause, enemy_note_clause, enemy_stealth_clause, note, notes_callout,
+            enemy_fc_clause, enemy_knocks_clause, enemy_lean_clause, enemy_note_clause, enemy_rot_clause,
+            enemy_stealth_clause, enemy_sustain_clause, enemy_tank_clause, note, notes_callout,
             NotePriority, ENEMY_CLAUSE_BUDGET,
         };
 
@@ -845,35 +888,64 @@ mod tests {
         .expect("packed notes");
         assert_eq!(packed.text, "Enemy FC first. Healer rule. Short support.");
 
-        // Every enemy clause across all 9 maps stays within the 75-byte clause budget.
-        let mut team = team_of(&STANDARD);
-        team.enemy_stealth = 8;
-        team.enemy_knocks = 8;
-        team.enemy_specs = vec![id("Pres Evoker")];
+        // Every T1-T8 enemy clause across all 9 maps stays within the 75-byte clause budget.
+        let mut melee_team = team_of(&STANDARD);
+        melee_team.enemy_stealth = 8;
+        melee_team.enemy_knocks = 8;
+        melee_team.enemy_specs = vec![
+            id("Pres Evoker"),
+            id("Disc Priest"),
+            id("Prot Warrior"),
+            id("Unholy DK"),
+            id("Frost DK"),
+            id("Fury Warrior"),
+            id("Arms Warrior"),
+            id("Ret Pally"),
+        ];
+        let mut caster_team = team_of(&STANDARD);
+        caster_team.enemy_specs = vec![
+            id("Pres Evoker"),
+            id("Holy Priest"),
+            id("Aff Lock"),
+            id("Destro Lock"),
+            id("Shadow Priest"),
+            id("Balance Druid"),
+        ];
+        let count_enemy_markers = |s: &str| -> usize {
+            s.matches("They've got").count()
+                + s.matches("Their FC is slippery").count()
+                + s.matches("Heavy enemy").count()
+                + s.matches("Strong enemy heals").count()
+        };
         for map in Map::ALL {
-            for clause in [
-                enemy_fc_clause(map, &team),
-                enemy_stealth_clause(map, &team),
-                enemy_knocks_clause(map, &team),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                assert!(
-                    clause.len() <= ENEMY_CLAUSE_BUDGET,
-                    "{map:?} enemy clause exceeds {ENEMY_CLAUSE_BUDGET}B ({}B): {clause}",
-                    clause.len()
-                );
+            for probe in [&melee_team, &caster_team] {
+                for clause in [
+                    enemy_fc_clause(map, probe),
+                    enemy_stealth_clause(map, probe),
+                    enemy_knocks_clause(map, probe),
+                    enemy_rot_clause(map, probe),
+                    enemy_lean_clause(map, probe),
+                    enemy_sustain_clause(map, probe),
+                    enemy_tank_clause(map, probe),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    assert!(
+                        clause.len() <= ENEMY_CLAUSE_BUDGET,
+                        "{map:?} enemy clause exceeds {ENEMY_CLAUSE_BUDGET}B ({}B): {clause}",
+                        clause.len()
+                    );
+                }
             }
-            // At most one enemy clause is emitted per map even when T3 + stealth + knocks all trigger.
-            let chosen = enemy_note_clause(map, &team).expect("every map emits one enemy clause when all intel set");
+            // At most one enemy clause is emitted per map even when T1-T8 all trigger together.
+            let chosen = enemy_note_clause(map, &melee_team).expect("every map emits one enemy clause when all intel set");
             assert!(chosen.text.len() <= ENEMY_CLAUSE_BUDGET);
-            let notes = assignment_texts(map, &team)
+            let notes = assignment_texts(map, &melee_team)
                 .into_iter()
                 .find(|c| c.label == "Notes")
                 .expect("Notes present");
-            let enemy_hits = notes.text.matches("They've got").count() + notes.text.matches("Their FC is slippery").count();
-            assert_eq!(enemy_hits, 1, "{map:?} must emit exactly 1 enemy clause: {}", notes.text);
+            assert_eq!(count_enemy_markers(&notes.text), 1, "{map:?} must emit exactly 1 enemy clause: {}", notes.text);
         }
     }
 
@@ -886,6 +958,9 @@ mod tests {
         let mut with_knocks = team_of(&STANDARD);
         with_knocks.enemy_knocks = 3;
         teams.push(with_knocks);
+        let mut with_enemy_tank = team_of(&STANDARD);
+        with_enemy_tank.enemy_specs = vec![id("Blood DK")];
+        teams.push(with_enemy_tank);
 
         for side in [Side::Alliance, Side::Horde] {
             for team in &teams {
@@ -1177,6 +1252,382 @@ mod tests {
             let main_n = assignment_texts(Map::Ssm, &no_tank).into_iter().find(|c| c.label == "Main").unwrap();
             assert!(!main_n.text.contains("Balance Druid"), "no tank + {}: {}", s.short, main_n.text);
         }
+    }
+
+    #[test]
+    fn b11_retribution_sitter_prefers_ret_as_home_holder() {
+        // Ret Pally (sitter=3, duel=3 -> sitter_key 15) beats BM Hunter (11), Ele Shaman (13), Arms Warrior (12).
+        let team = team_of(&[
+            "Resto Druid",
+            "Disc Priest",
+            "BM Hunter",
+            "Ele Shaman",
+            "Arms Warrior",
+            "Frost Mage",
+            "Havoc DH",
+            "Ret Pally",
+        ]);
+        let ab_open = opener_texts(Map::Ab, &team).into_iter().find(|c| c.label == "Open").unwrap();
+        assert!(ab_open.text.starts_with("Ret Pally caps ST"), "AB should pick Ret Pally as home capper: {}", ab_open.text);
+
+        let eots_open = opener_texts(Map::Eots, &team).into_iter().find(|c| c.label == "Open").unwrap();
+        assert!(eots_open.text.starts_with("Ret Pally holds DR"), "EOTS should pick Ret Pally as first tower holder: {}", eots_open.text);
+
+        let dwg_open = opener_texts(Map::Dwg, &team).into_iter().find(|c| c.label == "Open").unwrap();
+        assert!(dwg_open.text.starts_with("Ret Pally takes Farm"), "DWG should pick Ret Pally as first near sitter: {}", dwg_open.text);
+    }
+
+    #[test]
+    fn b12_enemy_summary_t4_to_t8_priority_and_one_clause_cap() {
+        let base = team_of(&STANDARD);
+
+        // Empty enemy_specs never triggers T4-T8 clauses (unknown != none).
+        for map in Map::ALL {
+            let notes = assignment_texts(map, &base)
+                .into_iter()
+                .find(|c| c.label == "Notes")
+                .map(|c| c.text)
+                .unwrap_or_default();
+            for marker in ["Heavy enemy", "melee, peel", "casters, use walls", "Strong enemy heals", "tank mid"] {
+                assert!(!notes.contains(marker), "{map:?} emitted {marker:?} with empty enemy_specs: {notes}");
+            }
+        }
+
+        // WSG / TP: T3 > T1 > T2 (TP only) > T7.
+        // Sustain only (Pres/MW absent? Wait: T7 requires Pres or MW, which ALSO triggers T3 on WSG/TP!
+        // Confirm T3 wins over T7 on WSG/TP as mandated by 4.3 order T3, T1, T2, T7.)
+        let mut sustain_enemy = base.clone();
+        sustain_enemy.enemy_specs = vec![id("Pres Evoker"), id("Disc Priest"), id("Arms Warrior"), id("Frost Mage")];
+        for map in [Map::Wsg, Map::Tp] {
+            let notes = assignment_texts(map, &sustain_enemy).into_iter().find(|c| c.label == "Notes").unwrap();
+            assert!(notes.text.starts_with("Their FC is slippery"), "{map:?} T3 beats T7: {}", notes.text);
+            assert!(!notes.text.contains("Strong enemy heals"), "{map:?} 1-enemy-clause cap: {}", notes.text);
+        }
+
+        // AB / BFG / DWG: T1 > T5/T6 > T2 (AB only).
+        let mut melee_rush = base.clone();
+        melee_rush.enemy_knocks = 2; // AB has T2 knocks, but T5 outranks T2
+        melee_rush.enemy_specs = vec![id("Arms Warrior"), id("Fury Warrior"), id("Ret Pally"), id("Havoc DH")];
+        for map in [Map::Ab, Map::Bfg, Map::Dwg] {
+            let notes = assignment_texts(map, &melee_rush).into_iter().find(|c| c.label == "Notes").unwrap();
+            assert!(notes.text.contains("They've got 4 melee"), "{map:?} T5 melee rush: {}", notes.text);
+            assert!(!notes.text.contains("knocks"), "{map:?} T5 outranks T2: {}", notes.text);
+        }
+        // Adding T1 stealth overrides T5 on AB/BFG/DWG.
+        let mut stealth_over_melee = melee_rush.clone();
+        stealth_over_melee.enemy_stealth = 2;
+        for map in [Map::Ab, Map::Bfg, Map::Dwg] {
+            let notes = assignment_texts(map, &stealth_over_melee).into_iter().find(|c| c.label == "Notes").unwrap();
+            assert!(notes.text.contains("2 stealth") && !notes.text.contains("4 melee"), "{map:?} T1 beats T5: {}", notes.text);
+        }
+        // T6 caster cleave on AB/BFG/DWG.
+        let mut caster_cleave = base.clone();
+        caster_cleave.enemy_knocks = 2;
+        caster_cleave.enemy_specs = vec![id("Frost Mage"), id("Fire Mage"), id("MM Hunter"), id("Devourer DH")];
+        for map in [Map::Ab, Map::Bfg, Map::Dwg] {
+            let notes = assignment_texts(map, &caster_cleave).into_iter().find(|c| c.label == "Notes").unwrap();
+            assert!(notes.text.contains("They've got 4 casters"), "{map:?} T6 caster cleave: {}", notes.text);
+            assert!(!notes.text.contains("knocks"), "{map:?} T6 outranks T2: {}", notes.text);
+        }
+
+        // EOTS: T2 > T1 > T8.
+        let mut tank_only = base.clone();
+        tank_only.enemy_specs = vec![id("Blood DK"), id("Arms Warrior"), id("Frost Mage")];
+        let eots_t8 = assignment_texts(Map::Eots, &tank_only).into_iter().find(|c| c.label == "Notes").unwrap();
+        assert!(eots_t8.text.contains("They've got a tank mid, ignore the tank and focus their healers."), "{}", eots_t8.text);
+        let mut stealth_over_tank = tank_only.clone();
+        stealth_over_tank.enemy_stealth = 2;
+        let eots_t1 = assignment_texts(Map::Eots, &stealth_over_tank).into_iter().find(|c| c.label == "Notes").unwrap();
+        assert!(eots_t1.text.contains("2 stealth") && !eots_t1.text.contains("tank mid"), "{}", eots_t1.text);
+
+        // SSM & TOK: T4 > T7 > T2 (SSM only) > T1.
+        let mut rot_and_sustain = base.clone();
+        rot_and_sustain.enemy_stealth = 2;
+        rot_and_sustain.enemy_knocks = 2;
+        rot_and_sustain.enemy_specs = vec![id("Unholy DK"), id("Aff Lock"), id("Shadow Priest"), id("Pres Evoker"), id("Disc Priest")];
+        let ssm_t4 = assignment_texts(Map::Ssm, &rot_and_sustain).into_iter().find(|c| c.label == "Notes").unwrap();
+        assert!(ssm_t4.text.contains("Heavy enemy rot") && !ssm_t4.text.contains("Strong enemy heals"), "{}", ssm_t4.text);
+        let tok_t4 = assignment_texts(Map::Tok, &rot_and_sustain).into_iter().find(|c| c.label == "Notes").unwrap();
+        assert!(tok_t4.text.contains("Heavy enemy cleave") && !tok_t4.text.contains("Strong enemy heals"), "{}", tok_t4.text);
+
+        // Without T4, T7 sustain beats T2 knocks and T1 stealth on SSM and TOK.
+        let mut sustain_only = base.clone();
+        sustain_only.enemy_stealth = 2;
+        sustain_only.enemy_knocks = 2;
+        sustain_only.enemy_specs = vec![id("MW Monk"), id("Holy Priest"), id("Arms Warrior")];
+        for map in [Map::Ssm, Map::Tok] {
+            let notes = assignment_texts(map, &sustain_only).into_iter().find(|c| c.label == "Notes").unwrap();
+            assert!(notes.text.contains("Strong enemy heals"), "{map:?} T7 beats T2/T1: {}", notes.text);
+            assert!(!notes.text.contains("knocks") && !notes.text.contains("stealth"), "{map:?} 1-clause cap: {}", notes.text);
+        }
+
+        // DHR: T1 > T4 > T2.
+        let mut dhr_rot = base.clone();
+        dhr_rot.enemy_knocks = 2;
+        dhr_rot.enemy_specs = vec![id("Unholy DK"), id("Aff Lock"), id("Shadow Priest")];
+        let dhr_t4 = assignment_texts(Map::Dhr, &dhr_rot).into_iter().find(|c| c.label == "Notes").unwrap();
+        assert!(dhr_t4.text.contains("Heavy enemy cleave") && !dhr_t4.text.contains("knocks"), "{}", dhr_t4.text);
+        let mut dhr_stealth = dhr_rot.clone();
+        dhr_stealth.enemy_stealth = 2;
+        let dhr_t1 = assignment_texts(Map::Dhr, &dhr_stealth).into_iter().find(|c| c.label == "Notes").unwrap();
+        assert!(dhr_t1.text.contains("2 stealth") && !dhr_t1.text.contains("Heavy enemy cleave"), "{}", dhr_t1.text);
+    }
+
+    #[test]
+    fn b13_eots_tank_job_only_with_tank_and_survives_one_healer_notes() {
+        // No tank: never emits tank mid job.
+        let no_tank = team_of(&NO_TANK_NO_STEALTH);
+        let nt_notes = assignment_texts(Map::Eots, &no_tank)
+            .into_iter()
+            .find(|c| c.label == "Notes")
+            .map(|c| c.text)
+            .unwrap_or_default();
+        assert!(!nt_notes.contains("stops their flag pickups"), "no-tank team emitted tank job: {nt_notes}");
+
+        // Tank in mid group (Havoc DH carries, Prot Warrior stays mid).
+        let mid_tank = team_of(&ROGUE_HAVOC);
+        let mt_notes = assignment_texts(Map::Eots, &mid_tank).into_iter().find(|c| c.label == "Notes").unwrap();
+        assert!(
+            mt_notes.text.contains("Prot Warrior stays mid and stops their flag pickups."),
+            "{}",
+            mt_notes.text
+        );
+
+        // Tank in 1-healer comp + max enemy intel + grips: B13 is prioritized at MapUtility so it fits in Notes.
+        let mut one_heal_tank = team_of(&ONE_HEALER);
+        one_heal_tank.enemy_stealth = 3;
+        one_heal_tank.enemy_knocks = 3;
+        let oh_notes = assignment_texts(Map::Eots, &one_heal_tank).into_iter().find(|c| c.label == "Notes").unwrap();
+        assert!(oh_notes.text.contains("Guardian Druid stops their flag pickups at mid before capping."), "{}", oh_notes.text);
+        assert!(oh_notes.text.len() + 4 <= CHAT_LIMIT);
+
+        // F2 regression: all-stealth DPS + solo tank still keeps the solo tank on B13 mid denial
+        // (fills home towers from remaining DPS instead of pulling the solo tank onto a tower).
+        let stealth_heavy_with_tank = team_of(&[
+            "Resto Druid",
+            "Disc Priest",
+            "Prot Warrior",
+            "Sub Rogue",
+            "Sin Rogue",
+            "Outlaw Rogue",
+            "Feral Druid",
+            "Havoc DH",
+        ]);
+        let sh_open = opener_texts(Map::Eots, &stealth_heavy_with_tank)
+            .into_iter()
+            .find(|c| c.label == "Open")
+            .unwrap();
+        assert!(!sh_open.text.contains("Prot Warrior holds"), "solo tank must not be pulled onto a home tower: {}", sh_open.text);
+        let sh_notes = assignment_texts(Map::Eots, &stealth_heavy_with_tank)
+            .into_iter()
+            .find(|c| c.label == "Notes")
+            .unwrap();
+        assert!(
+            sh_notes.text.contains("Prot Warrior stays mid and stops their flag pickups."),
+            "solo tank keeps B13 mid denial: {}",
+            sh_notes.text
+        );
+
+        // Exhaustive F2 invariant: for EVERY tank spec in a legal 2-healer + 1-tank + 5-stealth-DPS
+        // comp, the solo tank never holds a tower and always gets its B13 mid-denial job.
+        for tank_name in ["Prot Warrior", "Guardian Druid", "Blood DK", "Prot Pally", "Brew Monk", "Veng DH"] {
+            let team = team_of(&[
+                "Resto Druid",
+                "Disc Priest",
+                tank_name,
+                "Sub Rogue",
+                "Sin Rogue",
+                "Outlaw Rogue",
+                "Feral Druid",
+                "Havoc DH",
+            ]);
+            let ops = opener_texts(Map::Eots, &team);
+            let open = ops.iter().find(|c| c.label == "Open").unwrap();
+            let notes = ops.iter().find(|c| c.label == "Notes").expect("EOTS Notes with tank");
+            assert!(
+                !open.text.contains(&format!("{tank_name} holds")),
+                "{tank_name} should not hold a tower when DPS are available: {}",
+                open.text
+            );
+            assert!(
+                notes.text.contains(&format!("{tank_name} stays mid and stops their flag pickups."))
+                    || notes.text.contains(&format!("{tank_name} stops their flag pickups at mid before capping.")),
+                "{tank_name} missing B13 mid-denial job: {}",
+                notes.text
+            );
+        }
+
+        // Synthetic extreme fallback (6 healers + 1 tank + 1 DPS): tank must hold a tower because no DPS
+        // remains after FC, and Notes must NOT emit a contradictory mid-denial line.
+        let extreme_no_dps = team_of(&[
+            "Resto Druid",
+            "Disc Priest",
+            "Holy Priest",
+            "Holy Pally",
+            "Resto Shaman",
+            "MW Monk",
+            "Prot Warrior",
+            "Havoc DH",
+        ]);
+        let ex_open = opener_texts(Map::Eots, &extreme_no_dps).into_iter().find(|c| c.label == "Open").unwrap();
+        assert!(ex_open.text.contains("Prot Warrior holds"), "{}", ex_open.text);
+        let ex_notes = assignment_texts(Map::Eots, &extreme_no_dps)
+            .into_iter()
+            .find(|c| c.label == "Notes")
+            .map(|c| c.text)
+            .unwrap_or_default();
+        assert!(!ex_notes.contains("stops their flag pickups"), "tower-holding tank must not be told to stay mid: {ex_notes}");
+    }
+
+    #[test]
+    fn b14_tok_orbs_quick_calls() {
+        let secs = generate(Map::Tok, Side::Alliance, &Team::new());
+        let quick: Vec<&str> = secs[3].callouts.iter().map(|c| c.text.as_str()).collect();
+        assert!(!quick.contains(&"Grab orbs before we fight"), "old broad orb quick call remained");
+        for expected in ["Take 2 near orbs, then group", "Low carrier - walk out of center"] {
+            assert!(quick.contains(&expected), "TOK missing quick call {expected:?}");
+            assert!(expected.len() < 40);
+        }
+
+        // F1 regression: TOK opening assigns 2 near orb carriers (never 3) so Open never contradicts
+        // B14 ("Take 2 near orbs, then group") or T4 Notes ("Heavy enemy cleave, hold 2 orbs").
+        let normal = team_of(&STANDARD);
+        let normal_open = opener_texts(Map::Tok, &normal).into_iter().find(|c| c.label == "Open").unwrap();
+        let lead = normal_open.text.split(" grab near orbs").next().unwrap();
+        assert!(
+            lead.contains(" and ") && !lead.contains(", and "),
+            "TOK normal opener should name 2 opening carriers, not 3: {}",
+            normal_open.text
+        );
+        assert!(
+            normal_open.text.contains("2 near first, 3rd after we win fight, never 4"),
+            "{}",
+            normal_open.text
+        );
+
+        let mut t4_team = team_of(&STANDARD);
+        t4_team.enemy_specs = vec![id("Unholy DK"), id("Aff Lock"), id("Shadow Priest")];
+        let t4_ops = opener_texts(Map::Tok, &t4_team);
+        let t4_open = t4_ops.iter().find(|c| c.label == "Open").unwrap();
+        let t4_notes = t4_ops.iter().find(|c| c.label == "Notes").unwrap();
+        let t4_lead = t4_open.text.split(" grab near orbs").next().unwrap();
+        assert!(
+            t4_lead.contains(" and ") && !t4_lead.contains(", and "),
+            "TOK T4 opener must assign 2 carriers, not 3: {}",
+            t4_open.text
+        );
+        assert!(t4_open.text.contains("heavy enemy cleave so only hold 2"), "{}", t4_open.text);
+        assert!(!t4_open.text.contains("hold 2-3") && !t4_open.text.contains("3rd"), "{}", t4_open.text);
+        assert!(t4_notes.text.contains("Heavy enemy cleave, hold 2 orbs"), "{}", t4_notes.text);
+
+        // Even with 3+ distinct top ranged DPS, TOK opening still assigns exactly 2 near orb carriers.
+        let mut three_ranged = team_of(&[
+            "Resto Druid",
+            "Disc Priest",
+            "Shadow Priest",
+            "Aff Lock",
+            "Balance Druid",
+            "Devourer DH",
+            "Arms Warrior",
+            "Sub Rogue",
+        ]);
+        three_ranged.enemy_specs = vec![id("Unholy DK"), id("Aff Lock"), id("Shadow Priest")];
+        let tr_open = opener_texts(Map::Tok, &three_ranged).into_iter().find(|c| c.label == "Open").unwrap();
+        let tr_lead = tr_open.text.split(" grab near orbs").next().unwrap();
+        assert_eq!(tr_lead, "Shadow Priest and Aff Lock", "{}", tr_open.text);
+    }
+
+    #[test]
+    fn b15_node_maps_include_two_cc_dr_mid_line() {
+        let expected = "They're immune after 2 of the same CC, so start the cap on the first one.";
+        assert_eq!(expected.len(), 73);
+        for map in [Map::Ab, Map::Bfg, Map::Dwg] {
+            let secs = generate(map, Side::Alliance, &team_of(&STANDARD));
+            assert!(
+                secs[2].callouts.iter().any(|c| c.text == expected),
+                "{map:?} missing B15 two-CC DR line in Rules & mid-game"
+            );
+            assert!(
+                secs[1].callouts.iter().all(|c| !c.text.contains("immune after 2")),
+                "{map:?} B15 belongs in mid, not Notes"
+            );
+        }
+        for map in [Map::Eots, Map::Ssm, Map::Tok, Map::Dhr, Map::Wsg, Map::Tp] {
+            let secs = generate(map, Side::Alliance, &team_of(&STANDARD));
+            assert!(
+                secs.iter().flat_map(|s| s.callouts.iter()).all(|c| c.text != expected),
+                "non-node map {map:?} should not include B15 node-cap DR line"
+            );
+        }
+    }
+
+    #[test]
+    fn b18_deduped_lines_and_carrier_rule_by_tank_presence() {
+        // EOTS: overstated "3 towers beats any flag race" removed, replaced with deny-the-flag wording.
+        let eots_all: Vec<String> = generate(Map::Eots, Side::Alliance, &team_of(&STANDARD))
+            .into_iter()
+            .flat_map(|s| s.callouts.into_iter().map(|c| c.text))
+            .collect();
+        assert!(eots_all.iter().all(|t| !t.contains("3 towers beats any flag race")));
+        assert!(eots_all.iter().any(|t| t.contains("3 towers wins if we also deny the flag.")));
+
+        // TOK: Bubble/BoP is not duplicated when a Paladin is present, and omitted on full no-Paladin teams.
+        let with_pally = team_of(&NO_TANK_NO_STEALTH);
+        let tok_pally = generate(Map::Tok, Side::Alliance, &with_pally);
+        let pally_bop_count: usize = tok_pally
+            .iter()
+            .flat_map(|s| s.callouts.iter())
+            .filter(|c| c.text.contains("Bubble") || c.text.contains("BoP"))
+            .count();
+        assert_eq!(pally_bop_count, 1, "Paladin team should see Bubble/BoP exactly once (in Notes)");
+        assert!(tok_pally[1].callouts.iter().any(|c| c.label == "Notes" && c.text.contains("Bubble/BoP")));
+
+        let no_pally_full = team_of(&STANDARD);
+        let tok_no_pally = generate(Map::Tok, Side::Alliance, &no_pally_full);
+        assert!(
+            tok_no_pally[2].callouts.iter().all(|c| !c.text.contains("Bubble")),
+            "full no-Paladin team should not see Bubble/BoP rule"
+        );
+        let tok_empty = generate(Map::Tok, Side::Alliance, &Team::new());
+        assert!(
+            tok_empty[2].callouts.iter().any(|c| c.text.contains("Bubble and BoP don't work on carriers.")),
+            "empty team keeps general Bubble/BoP rule"
+        );
+
+        // WSG / TP: Carrier rule tailors by tank presence.
+        let tank_full = team_of(&STANDARD);
+        let tank_partial = team_of(&["Prot Warrior", "Resto Druid"]);
+        let no_tank_full = team_of(&NO_TANK_NO_STEALTH);
+        let no_tank_partial = team_of(&["Resto Druid", "Frost Mage"]);
+        for map in [Map::Wsg, Map::Tp] {
+            let carrier_of = |t: &Team| -> String {
+                generate(map, Side::Alliance, t)[2]
+                    .callouts
+                    .iter()
+                    .find(|c| c.label == "Carrier")
+                    .expect("Carrier rule")
+                    .text
+                    .clone()
+            };
+            for t in [&tank_full, &tank_partial] {
+                let c_rule = carrier_of(t);
+                assert!(c_rule.starts_with("Tank match, so tank carries with no Empowered Carrier buff"), "{map:?}: {c_rule}");
+                assert!(!c_rule.contains("No tank"), "{map:?}: {c_rule}");
+            }
+            let nt_rule = carrier_of(&no_tank_full);
+            assert!(nt_rule.starts_with("No tank match, so our FC gets Empowered Carrier"), "{map:?}: {nt_rule}");
+            assert!(!nt_rule.contains("Tank match"), "{map:?}: {nt_rule}");
+            for t in [&Team::new(), &no_tank_partial] {
+                let gen_rule = carrier_of(t);
+                assert!(gen_rule.contains("Tank match means") && gen_rule.contains("No tank means"), "{map:?}: {gen_rule}");
+            }
+        }
+
+        // DHR: cart quick calls name the source ("mid").
+        let dhr_secs = generate(Map::Dhr, Side::Alliance, &Team::new());
+        let dhr_quick: Vec<&str> = dhr_secs[3].callouts.iter().map(|c| c.text.as_str()).collect();
+        assert!(dhr_quick.contains(&"Their cart free - 2 from mid"));
+        assert!(dhr_quick.contains(&"Our cart neutral - 2 from mid"));
     }
 
     /// `cargo test print_samples -- --ignored --nocapture` prints sample output for review.
