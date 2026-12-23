@@ -8,6 +8,8 @@ Battleground Blitz (8v8) comp-aware shotcaller for World of Warcraft (Midnight 1
 
 [Download (Windows & macOS)](https://github.com/Nemreaper/Nem-Blitz-Caller/releases/latest) · [Install guide](#download-and-install) · [Nem's Nexus Discord](https://discord.gg/jCp23AmQ6P)
 
+![Nem Blitz Caller cover showing an 8-spec roster and the calls it pastes into battleground chat](images/cover.png)
+
 ## Download and install
 
 Grab the latest release for your OS from [GitHub Releases](https://github.com/Nemreaper/Nem-Blitz-Caller/releases/latest):
