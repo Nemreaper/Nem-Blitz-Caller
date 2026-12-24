@@ -109,6 +109,8 @@ struct GhRelease {
     body: Option<String>,
 }
 
+const MAX_SUMMARY_CHARS: usize = 200;
+
 fn summarize_release_body(body: Option<&str>) -> Option<String> {
     let raw = body?;
     for line in raw.lines() {
@@ -122,7 +124,14 @@ fn summarize_release_body(body: Option<&str>) -> Option<String> {
             .replace('`', "");
         let collapsed: String = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
         if !collapsed.is_empty() {
-            return Some(collapsed);
+            let mut chars = collapsed.chars();
+            let head: String = chars.by_ref().take(MAX_SUMMARY_CHARS).collect();
+            if chars.next().is_some() {
+                let mut clipped: String = head.chars().take(MAX_SUMMARY_CHARS - 1).collect();
+                clipped.push('…');
+                return Some(clipped);
+            }
+            return Some(head);
         }
     }
     None
@@ -531,10 +540,11 @@ impl UpdaterController {
 
     pub fn poll(&mut self) {
         let mut clear_rx = false;
+        let mut disconnected = false;
         if let Some(rx) = &self.rx {
-            while let Ok(ev) = rx.try_recv() {
-                match ev {
-                    WorkerEvent::CheckDone { manual, result } => {
+            loop {
+                match rx.try_recv() {
+                    Ok(WorkerEvent::CheckDone { manual, result }) => {
                         clear_rx = true;
                         match result {
                             Ok(Some(info)) => {
@@ -564,7 +574,24 @@ impl UpdaterController {
                             }
                         }
                     }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        clear_rx = true;
+                        disconnected = true;
+                        break;
+                    }
                 }
+            }
+        }
+        if disconnected && let UpdaterState::Checking { manual } = self.state {
+            if manual {
+                self.state = UpdaterState::Error {
+                    message: MSG_CHECK_FAILED.to_string(),
+                    release_url: GITHUB_RELEASES_URL.to_string(),
+                };
+                self.drawer_open = true;
+            } else {
+                self.state = UpdaterState::Idle;
             }
         }
         if clear_rx {
@@ -793,5 +820,85 @@ mod tests {
         let deadline = Instant::now() + Duration::from_millis(30);
         let err = read_bounded_from_reader(&mut reader, MAX_METADATA_BYTES, deadline).unwrap_err();
         assert!(err.contains("timed out"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn read_bounded_from_reader_rejects_oversized_body_and_io_errors() {
+        let oversized = vec![b'a'; (MAX_METADATA_BYTES as usize) + 1];
+        let mut cursor = io::Cursor::new(oversized);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let err = read_bounded_from_reader(&mut cursor, MAX_METADATA_BYTES, deadline).unwrap_err();
+        assert!(err.contains("size cap"), "expected size cap error, got: {err}");
+
+        struct RefusedReader;
+        impl Read for RefusedReader {
+            fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::new(io::ErrorKind::ConnectionRefused, "offline"))
+            }
+        }
+        let mut refused = RefusedReader;
+        let err = read_bounded_from_reader(&mut refused, MAX_METADATA_BYTES, deadline).unwrap_err();
+        assert!(err.contains("offline"), "expected immediate non-retryable error, got: {err}");
+    }
+
+    #[test]
+    fn evaluate_release_json_handles_empty_corrupt_truncated_and_overflow_tag() {
+        let current = SemVer::parse_strict("0.8.0").unwrap();
+        assert!(evaluate_release_json(b"", &current).is_err());
+        assert!(evaluate_release_json(&[0xFF, 0xFE, 0x00], &current).is_err());
+        assert!(evaluate_release_json(br#"{"tag_name":"v1"#, &current).is_err());
+        assert!(evaluate_release_json(br#"{"draft":false}"#, &current).is_err());
+
+        let overflow_tag = br#"{"tag_name":"v99999999999999999999999999.0.0"}"#;
+        assert_eq!(evaluate_release_json(overflow_tag, &current).unwrap(), None);
+
+        // Single huge release-body line must be capped for UI safety.
+        let huge_line = "x".repeat(4096);
+        let huge_body_json = format!(
+            r#"{{"tag_name":"v0.9.0","html_url":"https://github.com/Nemreaper/Nem-Blitz-Caller/releases/tag/v0.9.0","body":"{huge_line}"}}"#
+        );
+        let info = evaluate_release_json(huge_body_json.as_bytes(), &current)
+            .unwrap()
+            .expect("valid v0.9.0 release");
+        let summary = info.summary.expect("expected summary");
+        assert!(
+            summary.chars().count() <= 200,
+            "summary must be bounded for UI tooltips, got {} chars",
+            summary.chars().count()
+        );
+    }
+
+    #[test]
+    fn controller_poll_transitions_on_error_and_disconnected_worker() {
+        // Background error -> Idle (silent, drawer stays closed).
+        let mut ctrl = UpdaterController::new();
+        let (tx, rx) = mpsc::channel();
+        ctrl.state = UpdaterState::Checking { manual: false };
+        ctrl.rx = Some(rx);
+        tx.send(WorkerEvent::CheckDone { manual: false, result: Err(()) }).unwrap();
+        ctrl.poll();
+        assert_eq!(ctrl.state(), &UpdaterState::Idle);
+        assert!(!ctrl.drawer_open());
+
+        // Manual error -> Error (drawer opens), dismiss -> Idle.
+        let (tx, rx) = mpsc::channel();
+        ctrl.state = UpdaterState::Checking { manual: true };
+        ctrl.rx = Some(rx);
+        tx.send(WorkerEvent::CheckDone { manual: true, result: Err(()) }).unwrap();
+        ctrl.poll();
+        assert!(matches!(ctrl.state(), UpdaterState::Error { .. }));
+        assert!(ctrl.drawer_open());
+        ctrl.dismiss_drawer();
+        assert_eq!(ctrl.state(), &UpdaterState::Idle);
+        assert!(!ctrl.drawer_open());
+
+        // Disconnected worker (simulated panic) must NOT leave controller stuck in Checking.
+        let (tx, rx) = mpsc::channel::<WorkerEvent>();
+        ctrl.state = UpdaterState::Checking { manual: true };
+        ctrl.rx = Some(rx);
+        drop(tx);
+        ctrl.poll();
+        assert!(!ctrl.is_busy(), "disconnected worker must clear Checking state");
+        assert!(matches!(ctrl.state(), UpdaterState::Error { .. }));
     }
 }

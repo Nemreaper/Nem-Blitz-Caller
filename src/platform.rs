@@ -249,29 +249,50 @@ fn replace_file_atomic(tmp: &Path, dest: &Path) -> std::io::Result<()> {
     fs::rename(tmp, dest)
 }
 
-/// Writes `contents` to a temporary sibling file, flushes it to disk, and atomically replaces
-/// `target_dir/file_name`, leaving any existing file untouched on error.
-pub fn write_file_atomic(target_dir: &Path, file_name: &str, contents: &[u8]) -> Result<(), String> {
+/// Internal seam for `write_file_atomic` allowing tests to inject simulated I/O failures
+/// (such as `ErrorKind::StorageFull`) without filling real disk space.
+pub(crate) fn write_file_atomic_with<W, R>(
+    target_dir: &Path,
+    file_name: &str,
+    contents: &[u8],
+    write_tmp: W,
+    replace: R,
+) -> Result<(), String>
+where
+    W: FnOnce(&Path, &[u8]) -> std::io::Result<()>,
+    R: FnOnce(&Path, &Path) -> std::io::Result<()>,
+{
     let dest = target_dir.join(file_name);
     let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp = target_dir.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
 
-    let write_res = (|| -> std::io::Result<()> {
-        let mut f = File::create(&tmp)?;
-        f.write_all(contents)?;
-        f.sync_all()?;
-        Ok(())
-    })();
-    if let Err(e) = write_res {
+    if let Err(e) = write_tmp(&tmp, contents) {
         let _ = fs::remove_file(&tmp);
         return Err(format!("Failed to write {file_name}: {e}"));
     }
 
-    if let Err(err) = replace_file_atomic(&tmp, &dest) {
+    if let Err(err) = replace(&tmp, &dest) {
         let _ = fs::remove_file(&tmp);
         return Err(format!("Failed to install {file_name}: {err}"));
     }
     Ok(())
+}
+
+/// Writes `contents` to a temporary sibling file, flushes it to disk, and atomically replaces
+/// `target_dir/file_name`, leaving any existing file untouched on error.
+pub fn write_file_atomic(target_dir: &Path, file_name: &str, contents: &[u8]) -> Result<(), String> {
+    write_file_atomic_with(
+        target_dir,
+        file_name,
+        contents,
+        |tmp, data| {
+            let mut f = File::create(tmp)?;
+            f.write_all(data)?;
+            f.sync_all()?;
+            Ok(())
+        },
+        replace_file_atomic,
+    )
 }
 
 #[cfg(windows)]
@@ -679,5 +700,71 @@ mod tests {
         let (mac_reg, mac_bold) = system_font_candidates_macos();
         assert!(!mac_reg.is_empty());
         assert!(!mac_bold.is_empty());
+    }
+
+    #[test]
+    fn write_file_atomic_with_handles_simulated_storage_full_and_cleans_tmp() {
+        let dir = std::env::temp_dir().join(format!(
+            "nbc_platform_storage_full_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("prefs.txt");
+        let original = b"on_top=1\nzoom=1.10\n";
+        fs::write(&dest, original).unwrap();
+
+        // 1. Simulated partial write followed by StorageFull during temp write.
+        let err = write_file_atomic_with(
+            &dir,
+            "prefs.txt",
+            b"on_top=0\nzoom=0.90\n",
+            |tmp, data| {
+                let mut f = File::create(tmp)?;
+                f.write_all(&data[..4])?;
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::StorageFull,
+                    "simulated disk full during write",
+                ))
+            },
+            replace_file_atomic,
+        )
+        .expect_err("simulated StorageFull must return Err");
+        assert!(err.contains("prefs.txt"), "unexpected err: {err}");
+        assert_eq!(fs::read(&dest).unwrap(), original, "existing file must remain untouched");
+        for entry in fs::read_dir(&dir).unwrap() {
+            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+            assert!(!name.contains(".tmp."), "temp file must be cleaned up on write error: {name}");
+        }
+
+        // 2. Simulated StorageFull during atomic replace after temp file was written.
+        let err = write_file_atomic_with(
+            &dir,
+            "prefs.txt",
+            b"on_top=0\nzoom=0.90\n",
+            |tmp, data| {
+                let mut f = File::create(tmp)?;
+                f.write_all(data)?;
+                Ok(())
+            },
+            |_tmp, _dest| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::StorageFull,
+                    "simulated disk full during replace",
+                ))
+            },
+        )
+        .expect_err("simulated replace StorageFull must return Err");
+        assert!(err.contains("prefs.txt"), "unexpected err: {err}");
+        assert_eq!(fs::read(&dest).unwrap(), original, "existing file must remain untouched");
+        for entry in fs::read_dir(&dir).unwrap() {
+            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+            assert!(!name.contains(".tmp."), "temp file must be cleaned up on replace error: {name}");
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

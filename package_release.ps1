@@ -1,11 +1,29 @@
 param(
-    [switch]$SkipTests
+    [switch]$SkipTests,
+    [string]$Version
 )
 
 $ErrorActionPreference = "Stop"
 $Root = $PSScriptRoot
 $Dist = Join-Path $Root "dist"
 $Stage = Join-Path $Dist "_stage"
+
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    if (-not [string]::IsNullOrWhiteSpace($env:VERSION)) {
+        $Version = $env:VERSION
+    } else {
+        $CargoToml = Join-Path $Root "Cargo.toml"
+        $VersionMatch = Get-Content -Path $CargoToml | Select-String -Pattern '^version = "([^"]+)"$' -CaseSensitive | Select-Object -First 1
+        if (-not $VersionMatch) {
+            throw "Could not extract version from $CargoToml."
+        }
+        $Version = $VersionMatch.Matches[0].Groups[1].Value
+    }
+}
+$Version = $Version.Trim() -creplace '\Av', ''
+if ($Version -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?\z') {
+    throw "Invalid version '$Version': expected 3-component ASCII SemVer (e.g. 0.8.0 or 0.8.0-rc.1)."
+}
 
 Push-Location $Root
 try {
@@ -36,7 +54,7 @@ try {
     Copy-Item -Force (Join-Path $Root "README.txt") $DeskStage
     Copy-Item -Recurse -Force (Join-Path $Root "addon\NemBlitzBridge") (Join-Path $DeskStage "NemBlitzBridge")
 
-    $DeskZip = Join-Path $Dist "NemBlitzCaller-win64.zip"
+    $DeskZip = Join-Path $Dist "NemBlitzCaller-v$Version-windows-x64.zip"
     if (Test-Path $DeskZip) { Remove-Item -Force $DeskZip }
     Compress-Archive -Path (Join-Path $DeskStage "*") -DestinationPath $DeskZip -CompressionLevel Optimal
 

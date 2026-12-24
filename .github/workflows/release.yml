@@ -242,7 +242,7 @@ jobs:
         with:
           name: windows-and-bridge
           path: |
-            dist/NemBlitzCaller-win64.zip
+            dist/NemBlitzCaller-v${{ env.VERSION }}-windows-x64.zip
             dist/NemBlitzBridge-*.zip
           if-no-files-found: error
 
@@ -280,8 +280,8 @@ jobs:
             echo "::error::Missing NemBlitzCaller-v${VERSION}-macOS-Universal.zip" >&2
             exit 1
           fi
-          if [ ! -f "NemBlitzCaller-win64.zip" ]; then
-            echo "::error::Missing NemBlitzCaller-win64.zip" >&2
+          if [ ! -f "NemBlitzCaller-v${VERSION}-windows-x64.zip" ]; then
+            echo "::error::Missing NemBlitzCaller-v${VERSION}-windows-x64.zip" >&2
             exit 1
           fi
           BRIDGE_ZIPS=( NemBlitzBridge-*.zip )

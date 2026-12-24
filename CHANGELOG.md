@@ -2,6 +2,19 @@
 
 All notable changes to **Nem: Blitz Caller** are documented in this file.
 
+## [0.8.1] - 2026-12-23
+
+### Reliability & Security Hardening
+- **Preferences Safety:** Added a 64 KiB read cap on `prefs.txt`, stripped UTF-8 BOMs on load, and preserved oversized preferences files to unique `.oversized.bak` backups before atomic overwrites.
+- **Bridge Import & Addon Guards:** Capped `NBC1` clipboard imports at 4 KiB, counted ally overflow past 8 slots as skipped, made identical repeated imports idempotent without redundant undo entries, guarded `GetBattlefieldArenaFaction()` against Midnight Secret Values, and ignored nil-faction scoreboard rows in `NemBlitzBridge`.
+- **Addon Installer & SemVer:** Capped addon `.toc`/`.lua` inspection reads at 256 KiB and fixed prerelease version comparisons so prerelease installs upgrade to matching stable builds without downgrading newer prereleases.
+- **Update Checker:** Capped release-note summary text at 200 characters and recovered cleanly if a background update worker exits unexpectedly.
+
+### Packaging, Icons & Tests
+- Updated desktop app icons and README cover art.
+- Standardized Windows release archives to `NemBlitzCaller-v<version>-windows-x64.zip`.
+- Added automated Lua 5.1 bridge addon tests, Lua-to-Rust `NBC1` parity contract tests, and break-it regression coverage across installer, preferences, bridge parsing, and updater paths.
+
 ## [0.8.0] - 2026-12-22
 
 ### Enemy Comp Detection & Counter Callouts

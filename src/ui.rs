@@ -66,12 +66,15 @@ impl Default for Prefs {
     }
 }
 
+const MAX_PREFS_BYTES: u64 = 64 * 1024;
+
 impl Prefs {
     fn path() -> Option<PathBuf> {
         platform::prefs_path()
     }
 
     fn parse(raw: &str) -> Self {
+        let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
         let mut prefs = Self::default();
         let (mut mw, mut mh) = (prefs.match_size.x, prefs.match_size.y);
         for line in raw.lines() {
@@ -175,10 +178,76 @@ impl Prefs {
         body
     }
 
+    fn load_from(path: &Path) -> Self {
+        let Ok(meta) = std::fs::metadata(path) else { return Self::default() };
+        if meta.len() > MAX_PREFS_BYTES {
+            return Self::default();
+        }
+        let Ok(raw) = std::fs::read_to_string(path) else { return Self::default() };
+        Self::parse(&raw)
+    }
+
     fn load() -> Self {
         let Some(p) = Self::path() else { return Self::default() };
-        let Ok(raw) = std::fs::read_to_string(p) else { return Self::default() };
-        Self::parse(&raw)
+        Self::load_from(&p)
+    }
+
+    fn backup_oversized_prefs(dir: &Path, file_name: &str, path: &Path) -> Result<(), String> {
+        let mut src = std::fs::File::open(path)
+            .map_err(|e| format!("Failed to read oversized {}: {e}", path.display()))?;
+
+        let mut created = None;
+        for idx in 0u32..=10_000 {
+            let candidate = if idx == 0 {
+                dir.join(format!("{file_name}.oversized.bak"))
+            } else {
+                dir.join(format!("{file_name}.oversized.{idx}.bak"))
+            };
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
+                Ok(file) => {
+                    created = Some((file, candidate));
+                    break;
+                }
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::AlreadyExists
+                        || matches!(
+                            e.kind(),
+                            std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::IsADirectory
+                        ) && std::fs::symlink_metadata(&candidate).is_ok() =>
+                {
+                    continue;
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "Failed to create backup {} for oversized {}: {e}",
+                        candidate.display(),
+                        path.display()
+                    ));
+                }
+            }
+        }
+
+        let Some((mut dst, backup_path)) = created else {
+            return Err(format!(
+                "Failed to allocate unique backup path for oversized {}",
+                path.display()
+            ));
+        };
+
+        if let Err(e) = std::io::copy(&mut src, &mut dst).and_then(|_| dst.sync_all()) {
+            drop(dst);
+            let _ = std::fs::remove_file(&backup_path);
+            return Err(format!(
+                "Failed to back up oversized {} to {}: {e}",
+                path.display(),
+                backup_path.display()
+            ));
+        }
+        Ok(())
     }
 
     fn save_to(&self, path: &Path) -> Result<(), String> {
@@ -191,6 +260,12 @@ impl Prefs {
             .ok_or_else(|| format!("Invalid preferences file name: {}", path.display()))?;
         std::fs::create_dir_all(dir)
             .map_err(|e| format!("Failed to create {}: {e}", dir.display()))?;
+        if let Ok(meta) = std::fs::metadata(path)
+            && meta.is_file()
+            && meta.len() > MAX_PREFS_BYTES
+        {
+            Self::backup_oversized_prefs(dir, file_name, path)?;
+        }
         platform::write_file_atomic(dir, file_name, self.serialize().as_bytes())
     }
 
@@ -661,7 +736,6 @@ impl BlitzApp {
     }
 
     fn apply_bridge_import(&mut self, mut imp: bridge::BridgeImport, raw: &str) {
-        self.push_undo_labeled("bridge import", true, false);
         let same_context = self.map == imp.map && self.side == imp.side;
         if same_context
             && self.team.same_roster(&imp.team)
@@ -672,6 +746,10 @@ impl BlitzApp {
             imp.team.enemy_specs = self.team.enemy_specs.clone();
             imp.team.enemy_stealth = self.team.enemy_stealth;
             imp.team.enemy_knocks = self.team.enemy_knocks;
+        }
+        let unchanged = same_context && self.team == imp.team;
+        if !unchanged {
+            self.push_undo_labeled("bridge import", true, false);
         }
         let imported_count = imp.team.len();
         let skipped = imp.skipped;
@@ -4596,5 +4674,327 @@ mod state_tests {
         assert!(content_rect.width() >= 820.0, "expected 2-column wide strategy layout");
         assert!(content_rect.height() >= 800.0);
         assert!(app.last_custom_editor_rendered, "wide 2-column mode must actually render custom editor");
+    }
+
+    #[test]
+    fn prefs_parse_handles_utf8_bom_out_of_range_and_unknown_version_keys() {
+        let raw = "\u{feff}on_top=1\nauto_watch=0\nprefix=invalid_v99\nmatch_w=10\nmatch_h=99999\nzoom=-5.0\nmy_spec=99\nversion=99\nunknown_future_key=xyz\nquick_1=Call 1\nquick_2=Call 2\nquick_3=Call 3\nquick_4=Call 4\nquick_4=Call 5\n";
+        let parsed = Prefs::parse(raw);
+        assert!(parsed.on_top, "UTF-8 BOM must not break first key in prefs.txt");
+        assert!(!parsed.auto_watch);
+        assert_eq!(parsed.prefix, Prefix::Bg);
+        assert_eq!(parsed.match_size.x, MATCH_MIN_SIZE.x);
+        assert_eq!(parsed.match_size.y, 1200.0);
+        assert_eq!(parsed.zoom, 0.9);
+        assert_eq!(parsed.my_spec, None);
+        assert_eq!(parsed.custom_quick.len(), MAX_CUSTOM_QUICK);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn prefs_save_to_preserves_existing_file_on_readonly_target() {
+        let dir = std::env::temp_dir().join(format!(
+            "nbc_prefs_readonly_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let prefs_path = dir.join("prefs.txt");
+
+        let original = Prefs { on_top: true, zoom: 1.10, ..Prefs::default() };
+        original.save_to(&prefs_path).unwrap();
+        let original_bytes = std::fs::read(&prefs_path).unwrap();
+
+        let mut perms = std::fs::metadata(&prefs_path).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&prefs_path, perms).unwrap();
+
+        let updated = Prefs { on_top: false, zoom: 0.95, ..Prefs::default() };
+        assert!(updated.save_to(&prefs_path).is_err());
+        assert_eq!(std::fs::read(&prefs_path).unwrap(), original_bytes);
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+            assert!(!name.contains(".tmp."), "unexpected temp file left behind: {name}");
+        }
+
+        let mut perms = std::fs::metadata(&prefs_path).unwrap().permissions();
+        perms.set_readonly(false);
+        std::fs::set_permissions(&prefs_path, perms).unwrap();
+        updated.save_to(&prefs_path).expect("retry after clearing readonly should succeed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repeated_identical_bridge_import_is_idempotent() {
+        let (_ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        let nbc = "NBC1|AB|H|105:Malfurion,64:Jaina,261:Valeera|1|2|1468,103";
+        assert!(app.try_import_text(nbc));
+        app.rebuild_if_dirty();
+        let team_after_first = app.team.clone();
+        let lines_after_first: Vec<String> = app.plan.lines.iter().map(|l| l.text.clone()).collect();
+        let undo_len_after_first = app.undo_stack.len();
+
+        for _ in 0..4 {
+            assert!(app.try_import_text(nbc));
+            app.rebuild_if_dirty();
+        }
+        assert_eq!(app.team, team_after_first);
+        let lines_after_repeat: Vec<String> = app.plan.lines.iter().map(|l| l.text.clone()).collect();
+        assert_eq!(lines_after_repeat, lines_after_first);
+        assert_eq!(
+            app.undo_stack.len(),
+            undo_len_after_first,
+            "identical repeated manual import must not spam undo_stack with no-op snapshots"
+        );
+    }
+
+    #[test]
+    fn prefs_load_from_handles_missing_empty_corrupt_binary_truncated_and_oversized() {
+        let dir = std::env::temp_dir().join(format!(
+            "nbc_prefs_load_edge_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let def = Prefs::default();
+
+        // Missing file -> default
+        assert_eq!(Prefs::load_from(&dir.join("missing.txt")), def);
+
+        // Empty file -> default
+        let empty = dir.join("empty.txt");
+        std::fs::write(&empty, b"").unwrap();
+        assert_eq!(Prefs::load_from(&empty), def);
+
+        // Corrupt binary / invalid UTF-8 -> default
+        let corrupt = dir.join("corrupt.txt");
+        std::fs::write(&corrupt, &[0xFF, 0xFE, 0x00, 0x80, 0xC3]).unwrap();
+        assert_eq!(Prefs::load_from(&corrupt), def);
+
+        // Truncated mid-line -> preserves valid earlier lines, ignores truncated tail
+        let trunc = dir.join("trunc.txt");
+        std::fs::write(&trunc, b"on_top=1\nzoom=1.").unwrap();
+        let parsed_trunc = Prefs::load_from(&trunc);
+        assert!(parsed_trunc.on_top);
+        assert_eq!(parsed_trunc.zoom, 1.0);
+
+        // Oversized (> 64 KiB) -> rejected safely, falls back to default
+        let huge = dir.join("huge.txt");
+        let mut payload = String::from("on_top=1\n");
+        payload.push_str(&"x".repeat((MAX_PREFS_BYTES as usize) + 128));
+        std::fs::write(&huge, payload.as_bytes()).unwrap();
+        assert_eq!(Prefs::load_from(&huge), def);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prefs_save_to_preserves_oversized_file_backup_and_skips_normal_backup() {
+        let dir = std::env::temp_dir().join(format!(
+            "nbc_prefs_oversized_bak_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 1. Oversized (> 64 KiB) prefs.txt: load_from returns default, and save_to backs up
+        // the original oversized file to prefs.txt.oversized.bak before replacing prefs.txt.
+        let oversized_path = dir.join("prefs.txt");
+        let mut oversized_payload = String::from("on_top=1\n");
+        oversized_payload.push_str(&"x".repeat((MAX_PREFS_BYTES as usize) + 256));
+        std::fs::write(&oversized_path, oversized_payload.as_bytes()).unwrap();
+
+        let loaded = Prefs::load_from(&oversized_path);
+        assert_eq!(loaded, Prefs::default());
+        loaded
+            .save_to(&oversized_path)
+            .expect("saving over oversized prefs.txt should back up and succeed");
+
+        let backup_path = dir.join("prefs.txt.oversized.bak");
+        assert!(backup_path.is_file(), "oversized backup file must be created");
+        assert_eq!(
+            std::fs::read(&backup_path).unwrap(),
+            oversized_payload.as_bytes(),
+            "oversized backup must preserve original bytes intact"
+        );
+        assert_eq!(Prefs::load_from(&oversized_path), Prefs::default());
+
+        // 2. Normal (<= 64 KiB) prefs.txt: save_to must NOT create clutter backup files.
+        let normal_dir = dir.join("normal");
+        std::fs::create_dir_all(&normal_dir).unwrap();
+        let normal_path = normal_dir.join("prefs.txt");
+        let p1 = Prefs { on_top: true, ..Prefs::default() };
+        p1.save_to(&normal_path).unwrap();
+        let p2 = Prefs { on_top: false, ..Prefs::default() };
+        p2.save_to(&normal_path).unwrap();
+        assert!(
+            !normal_dir.join("prefs.txt.oversized.bak").exists(),
+            "normal prefs saves must not create .oversized.bak clutter"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prefs_save_to_preserves_second_oversized_file_when_default_backup_exists() {
+        let dir = std::env::temp_dir().join(format!(
+            "nbc_prefs_oversized_second_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let prefs_path = dir.join("prefs.txt");
+
+        let mut first_oversized = String::from("on_top=1\n#first\n");
+        first_oversized.push_str(&"a".repeat((MAX_PREFS_BYTES as usize) + 128));
+        std::fs::write(&prefs_path, first_oversized.as_bytes()).unwrap();
+        Prefs::default()
+            .save_to(&prefs_path)
+            .expect("first oversized save should succeed");
+
+        let default_bak = dir.join("prefs.txt.oversized.bak");
+        assert_eq!(std::fs::read(&default_bak).unwrap(), first_oversized.as_bytes());
+
+        let mut second_oversized = String::from("on_top=0\n#second\n");
+        second_oversized.push_str(&"b".repeat((MAX_PREFS_BYTES as usize) + 256));
+        std::fs::write(&prefs_path, second_oversized.as_bytes()).unwrap();
+
+        let updated = Prefs { on_top: true, zoom: 1.15, ..Prefs::default() };
+        updated
+            .save_to(&prefs_path)
+            .expect("second oversized save should succeed with unique backup");
+
+        // Original backup must remain intact.
+        assert_eq!(
+            std::fs::read(&default_bak).unwrap(),
+            first_oversized.as_bytes(),
+            "original prefs.txt.oversized.bak must remain untouched"
+        );
+
+        // Second oversized payload must be preserved in a new sibling backup file.
+        let extra_backups: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p != &prefs_path
+                    && p != &default_bak
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("prefs.txt.oversized.") && n.ends_with(".bak"))
+            })
+            .collect();
+        assert_eq!(
+            extra_backups.len(),
+            1,
+            "expected one new numbered oversized backup alongside prefs.txt.oversized.bak, found: {extra_backups:?}"
+        );
+        assert_eq!(
+            std::fs::read(&extra_backups[0]).unwrap(),
+            second_oversized.as_bytes(),
+            "new backup file must preserve exact bytes of second oversized prefs.txt"
+        );
+        assert_eq!(Prefs::load_from(&prefs_path), updated);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prefs_save_to_backs_up_oversized_file_when_default_backup_is_a_directory() {
+        let dir = std::env::temp_dir().join(format!(
+            "nbc_prefs_oversized_dir_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let prefs_path = dir.join("prefs.txt");
+
+        let dir_obstacle = dir.join("prefs.txt.oversized.bak");
+        std::fs::create_dir_all(&dir_obstacle).unwrap();
+
+        let mut oversized_payload = String::from("on_top=1\n#dir_obstacle\n");
+        oversized_payload.push_str(&"c".repeat((MAX_PREFS_BYTES as usize) + 300));
+        std::fs::write(&prefs_path, oversized_payload.as_bytes()).unwrap();
+
+        let updated = Prefs { on_top: true, zoom: 1.05, ..Prefs::default() };
+        updated
+            .save_to(&prefs_path)
+            .expect("oversized save must succeed even if prefs.txt.oversized.bak is a directory");
+
+        assert!(dir_obstacle.is_dir(), "existing directory obstacle must remain intact");
+        let sibling_backups: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.is_file()
+                    && p != &prefs_path
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("prefs.txt.oversized.") && n.ends_with(".bak"))
+            })
+            .collect();
+        assert_eq!(
+            sibling_backups.len(),
+            1,
+            "expected one sibling backup file when prefs.txt.oversized.bak is a directory, found: {sibling_backups:?}"
+        );
+        assert_eq!(
+            std::fs::read(&sibling_backups[0]).unwrap(),
+            oversized_payload.as_bytes(),
+            "sibling backup file must match oversized prefs.txt bytes exactly"
+        );
+        assert_eq!(Prefs::load_from(&prefs_path), updated);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prefs_save_to_normal_and_boundary_size_creates_zero_backups() {
+        let dir = std::env::temp_dir().join(format!(
+            "nbc_prefs_normal_no_bak_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let prefs_path = dir.join("prefs.txt");
+
+        // Exact MAX_PREFS_BYTES boundary (64 KiB) is NOT oversized and must create zero backups.
+        let boundary_payload = vec![b'x'; MAX_PREFS_BYTES as usize];
+        std::fs::write(&prefs_path, &boundary_payload).unwrap();
+
+        let p1 = Prefs { on_top: true, ..Prefs::default() };
+        p1.save_to(&prefs_path).expect("boundary-size save should succeed");
+        let p2 = Prefs { on_top: false, zoom: 1.2, ..Prefs::default() };
+        p2.save_to(&prefs_path).expect("normal overwrite save should succeed");
+
+        let entries: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            entries,
+            vec!["prefs.txt".to_string()],
+            "normal <= 64 KiB saves must create zero backup or temp files"
+        );
+        assert_eq!(Prefs::load_from(&prefs_path), p2);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

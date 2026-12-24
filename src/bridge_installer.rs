@@ -49,13 +49,33 @@ pub fn bundled_version() -> String {
     parse_toc_version(EMBEDDED_TOC).unwrap_or_else(|| "0.0.0".to_string())
 }
 
-fn parse_numeric_version(v: &str) -> Option<Vec<u32>> {
-    let core = v.trim().trim_start_matches('v').split(['-', '+']).next()?;
+const MAX_ADDON_FILE_BYTES: u64 = 256 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ParsedVersion {
+    core: Vec<u32>,
+    is_prerelease: bool,
+}
+
+fn parse_numeric_version(v: &str) -> Option<ParsedVersion> {
+    let trimmed = v.trim().trim_start_matches('v');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_build = trimmed.split('+').next()?;
+    let (core_str, is_prerelease) = match without_build.split_once('-') {
+        Some((core, pre)) if !pre.is_empty() => (core, true),
+        Some(_) => return None,
+        None => (without_build, false),
+    };
     let mut parts = Vec::new();
-    for seg in core.split('.') {
+    for seg in core_str.split('.') {
         parts.push(seg.parse::<u32>().ok()?);
     }
-    (!parts.is_empty()).then_some(parts)
+    (!parts.is_empty()).then_some(ParsedVersion {
+        core: parts,
+        is_prerelease,
+    })
 }
 
 fn is_update_needed(installed: &str, bundled: &str) -> bool {
@@ -64,10 +84,14 @@ fn is_update_needed(installed: &str, bundled: &str) -> bool {
     }
     match (parse_numeric_version(installed), parse_numeric_version(bundled)) {
         (Some(mut a), Some(mut b)) => {
-            let len = a.len().max(b.len());
-            a.resize(len, 0);
-            b.resize(len, 0);
-            a < b
+            let len = a.core.len().max(b.core.len());
+            a.core.resize(len, 0);
+            b.core.resize(len, 0);
+            match a.core.cmp(&b.core) {
+                std::cmp::Ordering::Less => true,
+                std::cmp::Ordering::Greater => false,
+                std::cmp::Ordering::Equal => a.is_prerelease && !b.is_prerelease,
+            }
         }
         _ => true,
     }
@@ -79,10 +103,10 @@ fn is_same_version(installed: &str, bundled: &str) -> bool {
     }
     match (parse_numeric_version(installed), parse_numeric_version(bundled)) {
         (Some(mut a), Some(mut b)) => {
-            let len = a.len().max(b.len());
-            a.resize(len, 0);
-            b.resize(len, 0);
-            a == b
+            let len = a.core.len().max(b.core.len());
+            a.core.resize(len, 0);
+            b.core.resize(len, 0);
+            a.core == b.core && a.is_prerelease == b.is_prerelease
         }
         _ => false,
     }
@@ -100,7 +124,12 @@ fn payloads_match_bundled(target_dir: &Path) -> bool {
         .iter()
         .filter(|(name, _)| *name != TOC_FILE_NAME)
         .all(|(file_name, expected)| {
-            fs::read(target_dir.join(file_name))
+            let path = target_dir.join(file_name);
+            let Ok(meta) = fs::metadata(&path) else { return false };
+            if meta.len() > MAX_ADDON_FILE_BYTES {
+                return false;
+            }
+            fs::read(&path)
                 .map(|bytes| eq_ignoring_cr(&bytes, expected.as_bytes()))
                 .unwrap_or(false)
         })
@@ -114,6 +143,15 @@ pub fn detect_status(addons_dir: &Path) -> BridgeStatus {
 
     if !lua_path.is_file() {
         return BridgeStatus::NotInstalled;
+    }
+    let Ok(toc_meta) = fs::metadata(&toc_path) else {
+        return BridgeStatus::NotInstalled;
+    };
+    if toc_meta.len() > MAX_ADDON_FILE_BYTES {
+        return BridgeStatus::UpdateAvailable {
+            installed: "unknown".to_string(),
+            bundled: bundled_version(),
+        };
     }
     let Ok(toc_raw) = fs::read_to_string(&toc_path) else {
         return BridgeStatus::NotInstalled;
@@ -580,6 +618,238 @@ mod tests {
             BridgeStatus::Installed {
                 version: bundled_version(),
             }
+        );
+
+        cleanup_temp_addons(&addons);
+    }
+
+    #[test]
+    fn bridge_installer_prerelease_toc_version_offers_update() {
+        let addons = unique_temp_dir("prerelease_toc");
+        let addon_dir = addons.join(ADDON_DIR_NAME);
+        fs::create_dir_all(&addon_dir).unwrap();
+
+        // 1. Same core tuple prerelease (1.0.2-beta.1 vs stable 1.0.2) -> UpdateAvailable.
+        let same_pre_toc = EMBEDDED_TOC.replace(&bundled_version(), "1.0.2-beta.1");
+        fs::write(addon_dir.join(TOC_FILE_NAME), &same_pre_toc).unwrap();
+        fs::write(addon_dir.join(LUA_FILE_NAME), EMBEDDED_LUA).unwrap();
+        assert_eq!(
+            detect_status(&addons),
+            BridgeStatus::UpdateAvailable {
+                installed: "1.0.2-beta.1".to_string(),
+                bundled: bundled_version(),
+            },
+            "prerelease .toc version of same core tuple must offer stable update"
+        );
+
+        // 2. Older core tuple prerelease (1.0.1-beta.1 vs stable 1.0.2) -> UpdateAvailable.
+        let older_pre_toc = EMBEDDED_TOC.replace(&bundled_version(), "1.0.1-beta.1");
+        fs::write(addon_dir.join(TOC_FILE_NAME), &older_pre_toc).unwrap();
+        assert_eq!(
+            detect_status(&addons),
+            BridgeStatus::UpdateAvailable {
+                installed: "1.0.1-beta.1".to_string(),
+                bundled: bundled_version(),
+            },
+            "older prerelease .toc version must offer stable update"
+        );
+
+        // 3. Newer core tuple prerelease (1.1.0-beta.1 vs stable 1.0.2) -> Newer, and refuses downgrade.
+        let newer_pre_toc = EMBEDDED_TOC.replace(&bundled_version(), "1.1.0-beta.1");
+        let newer_lua = "-- future 1.1.0-beta.1 lua\n";
+        fs::write(addon_dir.join(TOC_FILE_NAME), &newer_pre_toc).unwrap();
+        fs::write(addon_dir.join(LUA_FILE_NAME), newer_lua).unwrap();
+        assert_eq!(
+            detect_status(&addons),
+            BridgeStatus::Newer {
+                installed: "1.1.0-beta.1".to_string(),
+                bundled: bundled_version(),
+            },
+            "newer prerelease .toc version must be reported as Newer, never UpdateAvailable"
+        );
+        let err = install_to(&addons).expect_err("install_to must refuse to downgrade newer prerelease");
+        assert!(err.contains("1.1.0-beta.1"), "unexpected downgrade err: {err}");
+        assert_eq!(fs::read_to_string(addon_dir.join(TOC_FILE_NAME)).unwrap(), newer_pre_toc);
+        assert_eq!(fs::read_to_string(addon_dir.join(LUA_FILE_NAME)).unwrap(), newer_lua);
+
+        cleanup_temp_addons(&addons);
+    }
+
+    #[test]
+    fn bridge_installer_handles_unicode_spaces_special_chars_in_path() {
+        let root = std::env::temp_dir().join(format!(
+            "nbc_unicode_Wörld of Wärcraft (Test) 日本語_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let addons = platform::wow_retail_addons_dir(&root);
+        fs::create_dir_all(&addons).unwrap();
+
+        let ver = install_to(&addons).expect("install into Unicode path should succeed");
+        assert_eq!(ver, bundled_version());
+        assert_eq!(
+            detect_status(&addons),
+            BridgeStatus::Installed { version: bundled_version() }
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn bridge_installer_rejects_file_blocking_interface_or_addon_dir() {
+        let root = std::env::temp_dir().join(format!(
+            "nbc_file_blocker_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let retail = root.join("_retail_");
+        fs::create_dir_all(&retail).unwrap();
+        // Regular file at `_retail_/Interface` blocks directory creation cleanly.
+        fs::write(retail.join("Interface"), b"not a dir").unwrap();
+        let addons = platform::wow_retail_addons_dir(&root);
+        assert!(install_to(&addons).is_err());
+
+        // Now remove blocking file, create AddOns, and place a regular file at `AddOns/NemBlitzBridge`.
+        fs::remove_file(retail.join("Interface")).unwrap();
+        fs::create_dir_all(&addons).unwrap();
+        fs::write(addons.join(ADDON_DIR_NAME), b"file blocking addon dir").unwrap();
+        assert!(install_to(&addons).is_err());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn bridge_installer_recovers_from_corrupt_binary_toc_and_leftover_tmp_files() {
+        let addons = unique_temp_dir("corrupt_and_tmp");
+        let addon_dir = addons.join(ADDON_DIR_NAME);
+        fs::create_dir_all(&addon_dir).unwrap();
+
+        // Corrupt invalid-UTF-8 .toc, truncated .lua, and leftover .tmp from a crashed install.
+        fs::write(addon_dir.join(TOC_FILE_NAME), &[0xFF, 0xFE, 0x00, 0x80]).unwrap();
+        fs::write(addon_dir.join(LUA_FILE_NAME), b"-- truncated").unwrap();
+        fs::write(addon_dir.join(".NemBlitzBridge.lua.tmp.99999.0"), b"partial crash").unwrap();
+
+        assert_eq!(detect_status(&addons), BridgeStatus::NotInstalled);
+        let ver = install_to(&addons).expect("install should repair corrupt files");
+        assert_eq!(ver, bundled_version());
+        assert_eq!(
+            detect_status(&addons),
+            BridgeStatus::Installed { version: bundled_version() }
+        );
+
+        cleanup_temp_addons(&addons);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn bridge_installer_handles_readonly_addon_files_safely() {
+        let addons = unique_temp_dir("readonly_guard");
+        let addon_dir = addons.join(ADDON_DIR_NAME);
+        fs::create_dir_all(&addon_dir).unwrap();
+
+        let old_toc = EMBEDDED_TOC.replace(&bundled_version(), "1.0.1");
+        let old_lua = "-- readonly 1.0.1 lua\n";
+        let toc_path = addon_dir.join(TOC_FILE_NAME);
+        let lua_path = addon_dir.join(LUA_FILE_NAME);
+        fs::write(&toc_path, &old_toc).unwrap();
+        fs::write(&lua_path, old_lua).unwrap();
+
+        let mut perms = fs::metadata(&lua_path).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&lua_path, perms).unwrap();
+
+        let err = install_to(&addons).expect_err("readonly lua file must fail cleanly on Windows");
+        assert!(err.contains(LUA_FILE_NAME), "unexpected err: {err}");
+        assert_eq!(fs::read_to_string(&toc_path).unwrap(), old_toc);
+        assert_eq!(fs::read_to_string(&lua_path).unwrap(), old_lua);
+        for entry in fs::read_dir(&addon_dir).unwrap() {
+            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+            assert!(!name.contains(".tmp."), "unexpected temp file left behind: {name}");
+        }
+
+        // Clearing read-only allows clean recovery.
+        let mut perms = fs::metadata(&lua_path).unwrap().permissions();
+        perms.set_readonly(false);
+        fs::set_permissions(&lua_path, perms).unwrap();
+        install_to(&addons).expect("retry after clearing readonly should succeed");
+        assert_eq!(
+            detect_status(&addons),
+            BridgeStatus::Installed { version: bundled_version() }
+        );
+
+        cleanup_temp_addons(&addons);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn bridge_installer_recovers_when_toc_replace_fails_after_lua_succeeds() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let addons = unique_temp_dir("toc_fail_after_lua");
+        let addon_dir = addons.join(ADDON_DIR_NAME);
+        fs::create_dir_all(&addon_dir).unwrap();
+
+        let old_toc = EMBEDDED_TOC.replace(&bundled_version(), "1.0.1");
+        let toc_path = addon_dir.join(TOC_FILE_NAME);
+        let lua_path = addon_dir.join(LUA_FILE_NAME);
+        fs::write(&toc_path, &old_toc).unwrap();
+        fs::write(&lua_path, "-- old lua\n").unwrap();
+
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&toc_path)
+            .expect("lock .toc");
+
+        let err = install_to(&addons).expect_err("install_to must fail when .toc is locked");
+        assert!(err.contains(TOC_FILE_NAME), "unexpected err: {err}");
+        drop(lock);
+
+        // .lua updated, .toc still old -> detect_status still reports UpdateAvailable so retry recovers.
+        assert_eq!(
+            detect_status(&addons),
+            BridgeStatus::UpdateAvailable {
+                installed: "1.0.1".to_string(),
+                bundled: bundled_version(),
+            }
+        );
+        install_to(&addons).expect("retry after unlocking .toc should succeed");
+        assert_eq!(
+            detect_status(&addons),
+            BridgeStatus::Installed { version: bundled_version() }
+        );
+
+        cleanup_temp_addons(&addons);
+    }
+
+    #[test]
+    fn bridge_installer_handles_oversized_toc_and_lua_without_oom() {
+        let addons = unique_temp_dir("oversized_addon");
+        let addon_dir = addons.join(ADDON_DIR_NAME);
+        fs::create_dir_all(&addon_dir).unwrap();
+
+        let huge = vec![b'#'; (MAX_ADDON_FILE_BYTES as usize) + 64];
+        fs::write(addon_dir.join(TOC_FILE_NAME), &huge).unwrap();
+        fs::write(addon_dir.join(LUA_FILE_NAME), &huge).unwrap();
+
+        assert_eq!(
+            detect_status(&addons),
+            BridgeStatus::UpdateAvailable {
+                installed: "unknown".to_string(),
+                bundled: bundled_version(),
+            }
+        );
+        install_to(&addons).expect("install_to should cleanly replace oversized addon files");
+        assert_eq!(
+            detect_status(&addons),
+            BridgeStatus::Installed { version: bundled_version() }
         );
 
         cleanup_temp_addons(&addons);

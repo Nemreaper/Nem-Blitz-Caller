@@ -47,8 +47,13 @@ fn clean_player_name(raw: &str) -> Option<String> {
     (!cleaned.is_empty()).then_some(cleaned)
 }
 
+const MAX_NBC_BYTES: usize = 4096;
+
 pub fn parse(raw: &str) -> Option<BridgeImport> {
     let trimmed = raw.trim();
+    if trimmed.len() > MAX_NBC_BYTES {
+        return None;
+    }
     let rest = trimmed.strip_prefix("NBC1|")?;
     let mut parts = rest.split('|');
     let map = parse_map(parts.next()?)?;
@@ -68,7 +73,9 @@ pub fn parse(raw: &str) -> Option<BridgeImport> {
         if let Ok(wow_id) = spec_str.parse::<u16>()
             && let Some(id) = spec_id_by_wow_id(wow_id)
         {
-            team.add_named(id, name_opt);
+            if !team.add_named(id, name_opt) {
+                skipped += 1;
+            }
         } else {
             skipped += 1;
         }
@@ -166,5 +173,56 @@ mod tests {
         assert!(imp.team.enemy_specs.is_empty());
         assert_eq!(imp.team.enemy_stealth, 0);
         assert_eq!(imp.team.enemy_knocks, 0);
+    }
+
+    #[test]
+    fn rejects_oversized_nbc1_payload() {
+        let mut huge = String::from("NBC1|EOTS|A|64:Jaina");
+        for _ in 0..10_000 {
+            huge.push_str(",9999:GarbageName");
+        }
+        huge.push_str("|0|0");
+        assert!(huge.len() > 100_000);
+        assert_eq!(parse(&huge), None, "oversized NBC1 payload must be rejected");
+    }
+
+    #[test]
+    fn handles_malformed_truncated_binary_and_wrong_version_nbc1() {
+        assert_eq!(parse(""), None);
+        assert_eq!(parse("   \r\n\t "), None);
+        assert_eq!(parse("NBC2|EOTS|A|64:Jaina|0|0"), None);
+        assert_eq!(parse("NBC1|EOTS"), None);
+        assert_eq!(parse("NBC1|EOTS|A"), None);
+        assert_eq!(parse("NBC1|EOTS|X|64:Jaina|0|0"), None);
+        assert_eq!(parse("NBC1|\0EOTS|A|64:Jaina|0|0"), None);
+
+        // Truncated 4-field NBC1 still parses known allies with 0 stealth/knocks.
+        let trunc = parse("NBC1|EOTS|A|64:Jaina").expect("4-field truncated NBC1");
+        assert_eq!(trunc.team.len(), 1);
+        assert_eq!(trunc.team.enemy_stealth, 0);
+        assert_eq!(trunc.team.enemy_knocks, 0);
+
+        // Out-of-range stealth/knocks clamp at 8; non-numeric default to 0; extra trailing fields ignored.
+        let clamped = parse("NBC1|AB|H|64:Jaina\0\x07|99|abc|103|extra|garbage").expect("extra fields");
+        assert_eq!(clamped.team.len(), 1);
+        assert_eq!(clamped.team.name(0), Some("Jaina"));
+        assert_eq!(clamped.team.enemy_stealth, 8);
+        assert_eq!(clamped.team.enemy_knocks, 0);
+        assert_eq!(clamped.team.enemy_specs.len(), 1);
+    }
+
+    #[test]
+    fn caps_valid_ally_slots_at_eight_and_accounts_for_overflow() {
+        let ten_valid = "NBC1|AB|A|105:A,256:B,64:C,261:D,103:E,259:F,262:G,71:H,72:I,73:J|0|0";
+        let imp = parse(ten_valid).expect("10-slot NBC1");
+        assert_eq!(imp.team.len(), MAX_TEAM);
+        assert_eq!(imp.skipped, 2, "overflow valid slots beyond 8 should be counted as skipped");
+    }
+
+    #[test]
+    fn clean_player_name_strips_non_ascii_and_caps_at_16() {
+        assert_eq!(clean_player_name("Jainá-Area52"), Some("JainArea52".to_string()));
+        assert_eq!(clean_player_name("日本語🔥🔥🔥"), None);
+        assert_eq!(clean_player_name("Abcdefghijklmnopqrstuvwxyz1234"), Some("Abcdefghijklmnop".to_string()));
     }
 }

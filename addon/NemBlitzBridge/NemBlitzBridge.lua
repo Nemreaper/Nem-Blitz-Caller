@@ -111,8 +111,10 @@ end
 local function detectSide()
     if GetBattlefieldArenaFaction then
         local f = GetBattlefieldArenaFaction()
-        if f == 1 then return "A" end
-        if f == 0 then return "H" end
+        if not isSecret(f) then
+            if f == 1 then return "A" end
+            if f == 0 then return "H" end
+        end
     end
     local fg = UnitFactionGroup("player")
     if fg == "Horde" then return "H" end
@@ -180,7 +182,7 @@ local function buildExportString(forceMap)
                             local nm = cleanName(info.name)
                             allies[#allies + 1] = nm ~= "" and (specID .. ":" .. nm) or tostring(specID)
                         end
-                    else
+                    elseif info.faction == 0 or info.faction == 1 then
                         if STEALTH_SPECS[specID] then enemyStealth = enemyStealth + 1 end
                         if KNOCK_SPECS[specID] then enemyKnocks = enemyKnocks + 1 end
                         if #enemyIDs < 8 then
