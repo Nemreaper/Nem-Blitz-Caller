@@ -65,10 +65,20 @@ jobs:
         run: cargo test
 
       - name: Build Apple Silicon (aarch64-apple-darwin)
-        run: cargo build --release --target aarch64-apple-darwin
+        shell: bash
+        run: |
+          set -euo pipefail
+          CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
+          REMAP_FLAGS="[\"--remap-path-prefix=${CARGO_HOME_DIR}=/cargo\", \"--remap-path-prefix=${HOME}=/home\", \"--remap-path-prefix=${GITHUB_WORKSPACE}=/src\"]"
+          cargo build --release --locked --target aarch64-apple-darwin --config "target.aarch64-apple-darwin.rustflags=${REMAP_FLAGS}"
 
       - name: Build Intel (x86_64-apple-darwin)
-        run: cargo build --release --target x86_64-apple-darwin
+        shell: bash
+        run: |
+          set -euo pipefail
+          CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
+          REMAP_FLAGS="[\"--remap-path-prefix=${CARGO_HOME_DIR}=/cargo\", \"--remap-path-prefix=${HOME}=/home\", \"--remap-path-prefix=${GITHUB_WORKSPACE}=/src\"]"
+          cargo build --release --locked --target x86_64-apple-darwin --config "target.x86_64-apple-darwin.rustflags=${REMAP_FLAGS}"
 
       - name: Create Universal Mach-O binary and verify architectures
         shell: bash

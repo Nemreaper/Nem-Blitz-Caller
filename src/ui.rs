@@ -40,6 +40,8 @@ const MAX_CUSTOM_QUICK_LEN: usize = CHAT_LIMIT - 4;
 const SETUP_MIN_SIZE: Vec2 = vec2(960.0, 620.0);
 const MATCH_MIN_SIZE: Vec2 = vec2(420.0, 480.0);
 const MATCH_DEFAULT_SIZE: Vec2 = vec2(520.0, 680.0);
+#[cfg(test)]
+const MATCH_ENEMY_BAR_BOTTOM_GAP: f32 = 6.0;
 
 /// Lightweight persisted user settings (`%LOCALAPPDATA%\NemBlitzCaller\prefs.txt` on Windows,
 /// `~/Library/Application Support/NemBlitzCaller/prefs.txt` on macOS).
@@ -691,6 +693,20 @@ pub struct BlitzApp {
     last_top_bar_gap: Option<f32>,
     #[cfg(test)]
     last_custom_editor_rendered: bool,
+    #[cfg(test)]
+    last_setup_enemy_strip_rect: Option<Rect>,
+    #[cfg(test)]
+    last_setup_team_panel_rect: Option<Rect>,
+    #[cfg(test)]
+    last_setup_team_content_size: Option<Vec2>,
+    #[cfg(test)]
+    last_setup_team_viewport_size: Option<Vec2>,
+    #[cfg(test)]
+    last_match_enemy_bar_rect: Option<Rect>,
+    #[cfg(test)]
+    last_match_enemy_bar_text: Option<String>,
+    #[cfg(test)]
+    last_match_card_viewport_h: Option<f32>,
     plan: Plan,
     dirty: bool,
     copied: Vec<bool>,
@@ -848,6 +864,20 @@ impl BlitzApp {
             last_top_bar_gap: None,
             #[cfg(test)]
             last_custom_editor_rendered: false,
+            #[cfg(test)]
+            last_setup_enemy_strip_rect: None,
+            #[cfg(test)]
+            last_setup_team_panel_rect: None,
+            #[cfg(test)]
+            last_setup_team_content_size: None,
+            #[cfg(test)]
+            last_setup_team_viewport_size: None,
+            #[cfg(test)]
+            last_match_enemy_bar_rect: None,
+            #[cfg(test)]
+            last_match_enemy_bar_text: None,
+            #[cfg(test)]
+            last_match_card_viewport_h: None,
             plan,
             dirty: false,
             copied: vec![false; n],
@@ -1337,6 +1367,78 @@ impl BlitzApp {
         self.clear_copied_state();
     }
 
+    fn can_clear_team(&self) -> bool {
+        !self.team.is_empty()
+    }
+
+    fn clear_team(&mut self) -> bool {
+        if !self.can_clear_team() {
+            return false;
+        }
+        self.push_undo_labeled("clear team", false, false);
+        self.team.clear();
+        self.dirty = true;
+        true
+    }
+
+    fn can_reset_match(&self) -> bool {
+        !self.team.is_empty() || self.team.has_enemy_intel() || self.copied.iter().any(|&c| c)
+    }
+
+    fn inc_enemy_stealth(&mut self) -> bool {
+        if self.team.enemy_stealth >= MAX_TEAM as u8 {
+            return false;
+        }
+        self.push_undo_labeled("enemy intel", false, false);
+        let changed = self.team.adjust_enemy_stealth(1);
+        debug_assert!(changed);
+        self.dirty = true;
+        true
+    }
+
+    fn dec_enemy_stealth(&mut self) -> bool {
+        if self.team.enemy_stealth == 0 {
+            return false;
+        }
+        self.push_undo_labeled("enemy intel", false, false);
+        let changed = self.team.adjust_enemy_stealth(-1);
+        debug_assert!(changed);
+        self.dirty = true;
+        true
+    }
+
+    fn inc_enemy_knocks(&mut self) -> bool {
+        if self.team.enemy_knocks >= MAX_TEAM as u8 {
+            return false;
+        }
+        self.push_undo_labeled("enemy intel", false, false);
+        let changed = self.team.adjust_enemy_knocks(1);
+        debug_assert!(changed);
+        self.dirty = true;
+        true
+    }
+
+    fn dec_enemy_knocks(&mut self) -> bool {
+        if self.team.enemy_knocks == 0 {
+            return false;
+        }
+        self.push_undo_labeled("enemy intel", false, false);
+        let changed = self.team.adjust_enemy_knocks(-1);
+        debug_assert!(changed);
+        self.dirty = true;
+        true
+    }
+
+    fn reset_enemy_intel(&mut self) -> bool {
+        if !self.team.has_enemy_intel() {
+            return false;
+        }
+        self.push_undo_labeled("clear enemy intel", false, false);
+        self.team.clear_enemy_intel();
+        self.dirty = true;
+        true
+    }
+
     fn new_match(&mut self, ctx: &egui::Context) {
         self.push_undo_labeled("new match", true, true);
         self.team.clear();
@@ -1563,7 +1665,7 @@ impl BlitzApp {
                 ui.painter().rect_filled(div, CornerRadius::ZERO, BORDER);
                 ui.add_space(if compact || tight_setup { 4.0 } else { 6.0 });
 
-                let can_reset = !self.team.is_empty() || self.copied.iter().any(|&c| c);
+                let can_reset = self.can_reset_match();
                 let new_label = if compact || tight_setup { "New" } else { "New match" };
                 let new_min_w = if compact { 38.0 } else if tight_setup { 44.0 } else { 86.0 };
                 let new_resp = action_pill(ui, new_label, can_reset, new_min_w)
@@ -1987,12 +2089,10 @@ impl BlitzApp {
                     .color(if full { ACCENT } else { TEXT_WEAK }),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let clear_resp = small_button(ui, "Clear", !self.team.is_empty());
+                let clear_resp = small_button(ui, "Clear", self.can_clear_team());
                 if clear_resp.clicked() {
                     clear_focus(ui, clear_resp.id);
-                    self.push_undo_labeled("clear team", false, false);
-                    self.team.clear();
-                    self.dirty = true;
+                    self.clear_team();
                 }
                 let undo_tip = match self.undo_stack.last() {
                     Some(snap) => format!("Undo {} ({CMD_KEY_LABEL}+Z)", snap.action),
@@ -2090,6 +2190,8 @@ impl BlitzApp {
         }
         ui.add_space(3.0);
         render_team_summary(ui, &self.team);
+        ui.add_space(4.0);
+        self.render_setup_enemy_strip(ui);
         ui.add_space(6.0);
 
         ui.horizontal(|ui| {
@@ -2111,7 +2213,8 @@ impl BlitzApp {
         let class_font = if narrow_team { 12.2 } else { 13.0 };
         let gap = 5.0;
         let bw = ((ui.available_width() - name_w - gap * 4.0) / 4.0).floor();
-        let row_h = ((panel_h - 172.0) / 13.0 - 5.0).clamp(22.0, 28.0).floor();
+        let enemy_extra = if self.team.enemy_specs.is_empty() { 208.0 } else { 236.0 };
+        let row_h = ((panel_h - enemy_extra) / 13.0 - 5.0).clamp(22.0, 28.0).floor();
         ui.spacing_mut().interact_size.y = row_h;
         for class in Class::ALL {
             let cc = theme::class_color(class);
@@ -2259,6 +2362,94 @@ impl BlitzApp {
         }
     }
 
+    fn render_setup_enemy_strip(&mut self, ui: &mut Ui) {
+        let strip_resp = Frame::new()
+            .fill(CARD)
+            .stroke(Stroke::new(1.0, BORDER))
+            .corner_radius(CornerRadius::same(theme::RADIUS))
+            .inner_margin(Margin::symmetric(8, 5))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    section_title_inline(ui, "ENEMY");
+
+                    let stealth_resp = enemy_counter_chip(
+                        ui,
+                        "Stealth",
+                        self.team.enemy_stealth,
+                        self.team.enemy_stealth >= 2,
+                    )
+                    .on_hover_text(
+                        "Enemy stealth count (0-8). Left-click +1, right-click -1. Warns in Notes at 2+ stealth unless a higher-priority enemy warning on this map takes the single Notes slot.",
+                    );
+                    if stealth_resp.clicked() {
+                        clear_focus(ui, stealth_resp.id);
+                        self.inc_enemy_stealth();
+                    } else if stealth_resp.secondary_clicked() {
+                        clear_focus(ui, stealth_resp.id);
+                        self.dec_enemy_stealth();
+                    }
+
+                    let knocks_resp = enemy_counter_chip(
+                        ui,
+                        "Knocks",
+                        self.team.enemy_knocks,
+                        self.team.enemy_knocks >= 2,
+                    )
+                    .on_hover_text(
+                        "Enemy knockback count (0-8). Left-click +1, right-click -1. Warns in Notes at 2+ knocks on AB, DHR, EOTS, SSM, and TP unless a higher-priority enemy warning on this map takes the single Notes slot.",
+                    );
+                    if knocks_resp.clicked() {
+                        clear_focus(ui, knocks_resp.id);
+                        self.inc_enemy_knocks();
+                    } else if knocks_resp.secondary_clicked() {
+                        clear_focus(ui, knocks_resp.id);
+                        self.dec_enemy_knocks();
+                    }
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let reset_resp = small_button_sized(
+                            ui,
+                            "Reset enemy",
+                            self.team.has_enemy_intel(),
+                            22.0,
+                        )
+                        .on_hover_text(format!(
+                            "Clear enemy stealth, knocks, and imported enemy specs while keeping your ally roster ({CMD_KEY_LABEL}+Z undoes)"
+                        ));
+                        if reset_resp.clicked() {
+                            clear_focus(ui, reset_resp.id);
+                            self.reset_enemy_intel();
+                        }
+                    });
+                });
+
+                if !self.team.enemy_specs.is_empty() {
+                    let es = self.team.enemy_summary();
+                    let labels = es.threat_labels();
+                    let tip = format_enemy_intel_tooltip(&self.team);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                        if labels.is_empty() {
+                            let known_lbl = format!("{}/{MAX_TEAM} enemy", es.known);
+                            enemy_threat_badge(ui, &known_lbl, false).on_hover_text(&tip);
+                        } else {
+                            for lbl in &labels {
+                                enemy_threat_badge(ui, lbl, true).on_hover_text(&tip);
+                            }
+                        }
+                    });
+                }
+            });
+        #[cfg(test)]
+        {
+            self.last_setup_enemy_strip_rect = Some(strip_resp.response.rect);
+        }
+        let _ = strip_resp;
+    }
+
     // ---------------------------------------------------------- strategy area
 
     fn strategy(&mut self, ui: &mut Ui) {
@@ -2394,6 +2585,10 @@ impl BlitzApp {
             }
         });
         ui.add_space(6.0);
+
+        if self.match_view && self.team.has_enemy_intel() {
+            self.render_match_enemy_bar(ui, header_w);
+        }
 
         if let Some((imp, _)) = self.pending_partial_import.as_ref() {
             let incoming = imp.team.len();
@@ -2696,6 +2891,10 @@ impl BlitzApp {
                     }
                     ui.add_space(6.0);
                 });
+                #[cfg(test)]
+                if self.match_view {
+                    self.last_match_card_viewport_h = Some(sa_out.inner_rect.height());
+                }
                 if sa_out.content_size.y > sa_out.inner_rect.height() + 2.0
                     && sa_out.state.clamped_offset().y + sa_out.inner_rect.height() < sa_out.content_size.y - 2.0
                 {
@@ -2854,6 +3053,105 @@ impl BlitzApp {
             }
         } else if key_copy && let Some(i) = next {
             self.copy(&ctx, i, true);
+        }
+    }
+
+    fn render_match_enemy_bar(&mut self, ui: &mut Ui, width: f32) {
+        let es = self.team.enemy_summary();
+        let labels = es.threat_labels();
+        let compact_counts = width < 440.0;
+
+        let mut base_parts: Vec<String> = Vec::new();
+        if self.team.enemy_stealth > 0 {
+            if compact_counts {
+                base_parts.push(format!("{}S", self.team.enemy_stealth));
+            } else {
+                base_parts.push(format!("{} stealth", self.team.enemy_stealth));
+            }
+        }
+        if self.team.enemy_knocks > 0 {
+            if compact_counts {
+                base_parts.push(format!("{}K", self.team.enemy_knocks));
+            } else {
+                base_parts.push(format!("{} knocks", self.team.enemy_knocks));
+            }
+        }
+
+        let bar_h = 22.0;
+        let pad_x = 8.0;
+        let prefix_text = "ENEMY";
+        let prefix_g = ui.painter().layout_no_wrap(prefix_text.to_string(), font_bold(10.5), ACCENT);
+        let body_x_offset = pad_x + prefix_g.size().x + 8.0;
+        let max_body_w = (width - body_x_offset - pad_x).max(40.0);
+        let body_font = font(11.5);
+
+        let measure = |s: &str| -> f32 {
+            ui.painter()
+                .layout_no_wrap(s.to_string(), body_font.clone(), TEXT)
+                .size()
+                .x
+        };
+
+        let body_text = if !labels.is_empty() {
+            let mut best = String::new();
+            let mut found = false;
+            for take in (0..=labels.len()).rev() {
+                let mut parts = base_parts.clone();
+                for &lbl in labels.iter().take(take) {
+                    parts.push(lbl.to_string());
+                }
+                let rem = labels.len() - take;
+                if rem > 0 {
+                    parts.push(format!("+{rem}"));
+                }
+                let candidate = parts.join(" · ");
+                if measure(&candidate) <= max_body_w {
+                    best = candidate;
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                let mut parts = base_parts;
+                parts.push(format!("+{}", labels.len()));
+                best = parts.join(" · ");
+            }
+            best
+        } else {
+            let mut parts = base_parts;
+            if es.known > 0 {
+                parts.push(format!("{}/{MAX_TEAM} enemy", es.known));
+            }
+            parts.join(" · ")
+        };
+
+        let (rect, resp) = ui.allocate_exact_size(vec2(width, bar_h), Sense::hover());
+        let p = ui.painter();
+        let r = CornerRadius::same(4);
+        p.rect_filled(rect, r, mix(CARD, ACCENT, 0.08));
+        p.rect_stroke(rect, r, Stroke::new(1.0, ACCENT_DIM), StrokeKind::Inside);
+        p.galley(
+            egui::pos2(rect.left() + pad_x, rect.center().y - prefix_g.size().y * 0.5),
+            prefix_g,
+            ACCENT,
+        );
+
+        let mut job = LayoutJob::single_section(body_text.clone(), egui::TextFormat::simple(body_font, TEXT));
+        job.wrap.max_width = max_body_w;
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        let body_g = p.layout_job(job);
+        p.galley(
+            egui::pos2(rect.left() + body_x_offset, rect.center().y - body_g.size().y * 0.5),
+            body_g,
+            TEXT,
+        );
+        resp.on_hover_text(format_enemy_intel_tooltip(&self.team));
+
+        #[cfg(test)]
+        {
+            self.last_match_enemy_bar_rect = Some(rect);
+            self.last_match_enemy_bar_text = Some(body_text);
         }
     }
 
@@ -3059,6 +3357,13 @@ impl BlitzApp {
         #[cfg(test)]
         {
             self.last_custom_editor_rendered = false;
+            self.last_setup_enemy_strip_rect = None;
+            self.last_setup_team_panel_rect = None;
+            self.last_setup_team_content_size = None;
+            self.last_setup_team_viewport_size = None;
+            self.last_match_enemy_bar_rect = None;
+            self.last_match_enemy_bar_text = None;
+            self.last_match_card_viewport_h = None;
         }
         // Snapshot widget focus before any panel button can clear focus on Space/Enter activation.
         self.had_focus_at_frame_start = ui.ctx().memory(|m| m.focused().is_some());
@@ -3140,7 +3445,7 @@ impl BlitzApp {
             let ctx = ui.ctx().clone();
             self.undo(&ctx);
         }
-        if do_new && (!self.team.is_empty() || self.copied.iter().any(|&c| c)) {
+        if do_new && self.can_reset_match() {
             let ctx = ui.ctx().clone();
             self.new_match(&ctx);
         }
@@ -3223,21 +3528,32 @@ impl BlitzApp {
             ui.painter().line_segment([egui::pos2(mr.right() - 0.5, mr.top()), egui::pos2(mr.right() - 0.5, mr.bottom())], Stroke::new(1.0, BORDER));
 
             let team_w = if ui.available_width() < 860.0 { 384.0 } else { 420.0 };
+            let mut team_sa_metrics: Option<(Vec2, Vec2)> = None;
             let team_resp = egui::Panel::left("team")
                 .exact_size(team_w)
                 .resizable(false)
                 .frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(14, 10)))
                 .show(ui, |ui| {
                     let panel_h = ui.available_height();
-                    egui::ScrollArea::vertical()
+                    let sa_out = egui::ScrollArea::vertical()
                         .id_salt("team_scroll")
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 5.0;
                             self.team_builder(ui, panel_h);
                         });
+                    team_sa_metrics = Some((sa_out.content_size, sa_out.inner_rect.size()));
                 });
             let tr = team_resp.response.rect;
+            #[cfg(test)]
+            {
+                self.last_setup_team_panel_rect = Some(tr);
+                if let Some((content_sz, viewport_sz)) = team_sa_metrics {
+                    self.last_setup_team_content_size = Some(content_sz);
+                    self.last_setup_team_viewport_size = Some(viewport_sz);
+                }
+            }
+            let _ = team_sa_metrics;
             ui.painter().line_segment([egui::pos2(tr.right() - 0.5, tr.top()), egui::pos2(tr.right() - 0.5, tr.bottom())], Stroke::new(1.0, BORDER));
         }
 
@@ -3914,6 +4230,85 @@ fn paint_bottom_scroll_fade(painter: &egui::Painter, rect: Rect) {
     painter.add(egui::Shape::mesh(mesh));
 }
 
+fn format_enemy_intel_tooltip(team: &Team) -> String {
+    let mut lines = Vec::new();
+    let es = team.enemy_summary();
+    let labels = es.threat_labels();
+    if !labels.is_empty() {
+        lines.push(format!("Threats: {}", labels.join(" · ")));
+    }
+    lines.push(format!("Stealth: {} · Knocks: {}", team.enemy_stealth, team.enemy_knocks));
+    if !team.enemy_specs.is_empty() {
+        let mut counts: Vec<(u8, usize)> = Vec::new();
+        for &id in &team.enemy_specs {
+            if let Some((_, c)) = counts.iter_mut().find(|(k, _)| *k == id) {
+                *c += 1;
+            } else {
+                counts.push((id, 1));
+            }
+        }
+        let spec_list: Vec<String> = counts
+            .into_iter()
+            .map(|(id, n)| {
+                let name = spec(id).short;
+                if n > 1 { format!("{n}x {name}") } else { name.to_string() }
+            })
+            .collect();
+        lines.push(format!("Specs ({}/{MAX_TEAM}): {}", es.known, spec_list.join(", ")));
+    }
+    lines.join("\n")
+}
+
+fn enemy_threat_badge(ui: &mut Ui, text: &str, highlight: bool) -> egui::Response {
+    let f = if highlight { font_bold(11.0) } else { font(11.0) };
+    let text_col = if highlight { ACCENT } else { TEXT_WEAK };
+    let g = ui.painter().layout_no_wrap(text.to_string(), f.clone(), text_col);
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 12.0, 20.0), Sense::hover());
+    let p = ui.painter();
+    let r = CornerRadius::same(4);
+    let fill = if highlight { mix(BG, ACCENT, 0.16) } else { BG_SIDE };
+    let border = if highlight { ACCENT_DIM } else { BORDER };
+    p.rect_filled(rect, r, fill);
+    p.rect_stroke(rect, r, Stroke::new(1.0, border), StrokeKind::Inside);
+    p.text(rect.center(), Align2::CENTER_CENTER, text, f, text_col);
+    resp
+}
+
+fn enemy_counter_chip(ui: &mut Ui, label: &str, count: u8, active: bool) -> egui::Response {
+    let text = format!("{label} {count}");
+    let f = if active { font_bold(12.0) } else { font(12.0) };
+    let g = ui.painter().layout_no_wrap(text.clone(), f.clone(), TEXT);
+    let (rect, resp) = ui.allocate_exact_size(vec2((g.size().x + 14.0).max(68.0), 22.0), Sense::click());
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    let p = ui.painter();
+    let r = CornerRadius::same(4);
+    let fill = if active {
+        if resp.hovered() {
+            mix(BG, ACCENT, 0.36)
+        } else {
+            mix(BG, ACCENT, 0.24)
+        }
+    } else if resp.hovered() {
+        CARD_HOVER
+    } else {
+        BG_SIDE
+    };
+    let stroke = if resp.has_focus() {
+        Stroke::new(1.5, Color32::WHITE)
+    } else if active {
+        Stroke::new(1.2, ACCENT)
+    } else if resp.hovered() {
+        Stroke::new(1.0, ACCENT_DIM)
+    } else {
+        Stroke::new(1.0, BORDER)
+    };
+    p.rect_filled(rect, r, fill);
+    p.rect_stroke(rect, r, stroke, StrokeKind::Inside);
+    let text_col = if active || resp.hovered() { Color32::WHITE } else { TEXT_WEAK };
+    p.text(rect.center(), Align2::CENTER_CENTER, &text, f, text_col);
+    resp
+}
+
 fn small_button(ui: &mut Ui, text: &str, enabled: bool) -> egui::Response {
     small_button_sized(ui, text, enabled, 25.0)
 }
@@ -4065,6 +4460,13 @@ mod state_tests {
             prefs_path_override: None,
             last_top_bar_gap: None,
             last_custom_editor_rendered: false,
+            last_setup_enemy_strip_rect: None,
+            last_setup_team_panel_rect: None,
+            last_setup_team_content_size: None,
+            last_setup_team_viewport_size: None,
+            last_match_enemy_bar_rect: None,
+            last_match_enemy_bar_text: None,
+            last_match_card_viewport_h: None,
             plan,
             dirty: false,
             copied: vec![false; n],
@@ -4449,12 +4851,39 @@ mod state_tests {
         assert!(br.bottom() <= content_rect.top() + 1.0, "bridge drawer overlaps content");
     }
 
+    fn production_code_before_test_mod(src: &str) -> Option<&str> {
+        let mut offset = 0usize;
+        let mut lines = src.split_inclusive('\n').peekable();
+        while let Some(line) = lines.next() {
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            if trimmed == "#[cfg(test)]"
+                && let Some(next_line) = lines.peek()
+            {
+                let next_trimmed = next_line.trim_end_matches(['\r', '\n']);
+                if next_trimmed.starts_with("mod ") {
+                    return Some(&src[..offset]);
+                }
+            }
+            offset += line.len();
+        }
+        None
+    }
+
     #[test]
     fn ui_and_updater_contain_no_unsupported_symbol_glyphs() {
         // Forbidden glyphs known to render as missing-glyph tofu boxes on Windows Segoe UI / egui defaults.
         const FORBIDDEN: &[char] = &['\u{2713}', '\u{2714}', '\u{2717}', '\u{2715}', '\u{2197}', '\u{2192}'];
-        for (name, src) in [("src/ui.rs", include_str!("ui.rs")), ("src/updater.rs", include_str!("updater.rs"))] {
-            let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+        for (name, src) in [
+            ("src/ui.rs", include_str!("ui.rs")),
+            ("src/updater.rs", include_str!("updater.rs")),
+            ("src/comp.rs", include_str!("comp.rs")),
+        ] {
+            let prod = production_code_before_test_mod(src)
+                .unwrap_or_else(|| panic!("{name} failed to split at top-level #[cfg(test)] mod"));
+            assert!(
+                prod.len() < src.len() && !prod.is_empty(),
+                "{name} split produced unexpected production slice length"
+            );
             for (idx, line) in prod.lines().enumerate() {
                 let trimmed = line.trim_start();
                 if trimmed.starts_with("//") {
@@ -5682,5 +6111,543 @@ mod state_tests {
         let cleaned = clean_custom_quick(&drafted);
         assert!(cleaned.len() <= MAX_CUSTOM_QUICK_LEN);
         assert!(!cleaned.ends_with(' '));
+    }
+
+    #[test]
+    fn enemy_stealth_and_knocks_controller_updates_notes_prunes_copied_and_handles_undo_and_boundaries() {
+        let (ctx, mut app) = test_app(Map::Ab, Side::Alliance);
+        assert!(!app.dirty);
+        assert!(app.undo_stack.is_empty());
+
+        // Boundary decrement at 0 is a strict no-op: no undo entry, no dirty flag.
+        assert!(!app.dec_enemy_stealth());
+        assert!(!app.dec_enemy_knocks());
+        assert!(!app.dirty);
+        assert!(app.undo_stack.is_empty());
+
+        // Increment stealth to 2 on AB -> pushes "enemy intel" undo snapshots and emits stealth Notes.
+        assert!(app.inc_enemy_stealth());
+        assert!(app.dirty);
+        assert_eq!(app.undo_stack.last().map(|s| s.action), Some("enemy intel"));
+        app.rebuild_if_dirty();
+        assert!(app.inc_enemy_stealth());
+        app.rebuild_if_dirty();
+        let notes_idx = app
+            .plan
+            .lines
+            .iter()
+            .position(|l| l.label == "Notes")
+            .expect("AB should emit Notes at 2 stealth");
+        assert!(app.plan.lines[notes_idx].text.contains("2 stealth"));
+        assert!(app.plan.lines[notes_idx].text.len() <= CHAT_LIMIT);
+
+        // Copy Notes, then increment stealth to 3 -> Notes changes and stale copied marker is pruned.
+        assert!(app.copy(&ctx, notes_idx, true));
+        assert!(app.copied[notes_idx]);
+        assert!(app.inc_enemy_stealth());
+        app.rebuild_if_dirty();
+        let notes_idx_3 = app
+            .plan
+            .lines
+            .iter()
+            .position(|l| l.label == "Notes")
+            .expect("Notes after 3 stealth");
+        assert!(app.plan.lines[notes_idx_3].text.contains("3 stealth"));
+        assert!(!app.copied[notes_idx_3], "stale copied marker must be pruned when Notes changes");
+
+        // EOTS prioritizes knocks over stealth: setting knocks to 2 switches Notes to knocks.
+        app.map = Map::Eots;
+        app.dirty = true;
+        app.rebuild_if_dirty();
+        assert!(app.inc_enemy_knocks());
+        assert!(app.inc_enemy_knocks());
+        app.rebuild_if_dirty();
+        let eots_notes = app
+            .plan
+            .lines
+            .iter()
+            .find(|l| l.label == "Notes")
+            .expect("EOTS Notes");
+        assert!(eots_notes.text.contains("2 knocks") && !eots_notes.text.contains("3 stealth"));
+
+        // WSG has no knock clause: knocks >= 2 does not emit a knock warning.
+        app.map = Map::Wsg;
+        app.team.enemy_stealth = 0;
+        app.dirty = true;
+        app.rebuild_if_dirty();
+        assert!(
+            app.plan.lines.iter().all(|l| !l.text.contains("knocks")),
+            "WSG must not emit a knock clause"
+        );
+
+        // Boundary increment at 8 is a strict no-op: no undo entry, no dirty flag.
+        app.team.enemy_stealth = 8;
+        app.team.enemy_knocks = 8;
+        app.dirty = false;
+        let undo_len_before = app.undo_stack.len();
+        assert!(!app.inc_enemy_stealth());
+        assert!(!app.inc_enemy_knocks());
+        assert!(!app.dirty);
+        assert_eq!(app.undo_stack.len(), undo_len_before);
+
+        // Ctrl+Z undo reverts manual enemy count changes cleanly.
+        assert!(app.dec_enemy_stealth());
+        assert_eq!(app.team.enemy_stealth, 7);
+        app.undo(&ctx);
+        assert_eq!(app.team.enemy_stealth, 8);
+
+        // Clear and New match both clear enemy intel alongside the ally roster.
+        assert!(app.can_clear_team());
+        assert!(app.clear_team());
+        assert_eq!(app.undo_stack.last().map(|s| s.action), Some("clear team"));
+        app.rebuild_if_dirty();
+        assert!(!app.team.has_enemy_intel());
+        assert!(app.team.is_empty());
+
+        // Restore via undo, then verify New match also clears enemy intel alongside the ally roster.
+        app.undo(&ctx);
+        app.rebuild_if_dirty();
+        assert_eq!(app.team.enemy_stealth, 8);
+        app.new_match(&ctx);
+        app.rebuild_if_dirty();
+        assert!(!app.team.has_enemy_intel());
+        assert!(app.team.is_empty());
+    }
+
+    #[test]
+    fn intel_only_empty_team_enables_new_match_and_ctrl_n_while_keeping_clear_disabled() {
+        let (ctx, mut app) = test_app(Map::Ab, Side::Alliance);
+        theme::install(&ctx);
+        app.team.clear();
+        app.dirty = true;
+        app.rebuild_if_dirty();
+        assert!(!app.can_reset_match());
+        assert!(!app.can_clear_team());
+
+        // Setting manual enemy counts on an empty team stores counts without orphan Notes.
+        assert!(app.inc_enemy_stealth());
+        assert!(app.inc_enemy_stealth());
+        app.rebuild_if_dirty();
+        assert!(
+            !app.can_clear_team(),
+            "Clear button predicate must stay disabled on intel-only empty-team state"
+        );
+        assert!(
+            !app.clear_team(),
+            "clear_team must be a no-op on intel-only empty-team state"
+        );
+        assert_eq!(app.team.enemy_stealth, 2, "failed clear_team must leave enemy intel intact");
+        assert!(app.plan.sections[1].lines.is_empty(), "empty team must not emit orphan Notes");
+        assert!(app.plan.sections[1].note.is_some());
+        assert!(app.can_reset_match(), "New match pill and Ctrl+N must be enabled on intel-only state");
+
+        // Ctrl+N in render_frame clears intel-only state cleanly.
+        let mut input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, SETUP_MIN_SIZE)),
+            ..Default::default()
+        };
+        input.events.push(Event::Key {
+            key: Key::N,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        });
+        let mut out = ctx.run_ui(input, |ui| {
+            let _ = app.render_frame(ui);
+        });
+        out.textures_delta.clear();
+        app.rebuild_if_dirty();
+        assert!(!app.team.has_enemy_intel());
+        assert!(!app.can_reset_match());
+
+        // Setting manual stealth on empty team then adding an ally immediately activates Notes and enables Clear.
+        assert!(app.inc_enemy_stealth());
+        assert!(app.inc_enemy_stealth());
+        app.team.add(8);
+        app.dirty = true;
+        app.rebuild_if_dirty();
+        assert!(app.can_clear_team(), "Clear must enable once an ally spec is added");
+        assert!(
+            app.plan.lines.iter().any(|l| l.label == "Notes" && l.text.contains("2 stealth")),
+            "Notes should activate as soon as an ally spec is added"
+        );
+        assert!(app.clear_team());
+        app.rebuild_if_dirty();
+        assert!(app.team.is_empty() && !app.team.has_enemy_intel());
+    }
+
+    #[test]
+    fn setup_enemy_strip_layout_fits_without_overflow_at_960x620_including_both_drawers() {
+        let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        theme::install(&ctx);
+        app.inc_enemy_stealth();
+        app.inc_enemy_stealth();
+        app.inc_enemy_knocks();
+        app.inc_enemy_knocks();
+        app.rebuild_if_dirty();
+
+        for both_drawers in [false, true] {
+            app.bridge_drawer_open = both_drawers;
+            if both_drawers {
+                app.bridge_status = BridgeStatus::Installed { version: "1.0.0".to_string() };
+                app.updater.set_test_state(UpdaterState::Available(sample_release_info()), true);
+            } else {
+                app.updater.set_test_state(UpdaterState::Idle, false);
+            }
+
+            let (_upd, _br, content_rect) = run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
+            let gap = app.last_top_bar_gap.expect("top bar gap should be measured");
+            assert!(gap >= 8.0, "top bar overlapped (both_drawers={both_drawers}): gap={gap:.1}");
+
+            let strip_rect = app
+                .last_setup_enemy_strip_rect
+                .expect("Setup enemy strip rect should be recorded");
+            let team_rect = app
+                .last_setup_team_panel_rect
+                .expect("Setup team panel rect should be recorded");
+            assert!(
+                strip_rect.height() >= 20.0,
+                "Setup enemy strip rendered with collapsed height: {:.1}",
+                strip_rect.height()
+            );
+            assert!(
+                strip_rect.left() >= team_rect.left() - 0.5 && strip_rect.right() <= team_rect.right() + 0.5,
+                "Setup enemy strip overflowed team panel horizontally: strip={strip_rect:?}, team={team_rect:?}"
+            );
+
+            let team_content = app
+                .last_setup_team_content_size
+                .expect("Setup team content size should be recorded");
+            let team_viewport = app
+                .last_setup_team_viewport_size
+                .expect("Setup team viewport size should be recorded");
+            assert!(team_viewport.y > 150.0, "Team panel viewport too short: {:.1}", team_viewport.y);
+            assert!(
+                team_content.x <= team_viewport.x + 1.0,
+                "Team panel content overflowed horizontally: content={team_content:?}, viewport={team_viewport:?}"
+            );
+            assert!(
+                content_rect.height() > 300.0,
+                "Strategy area squeezed (both_drawers={both_drawers}): {:.1}",
+                content_rect.height()
+            );
+        }
+    }
+
+    #[test]
+    fn reset_enemy_intel_preserves_named_allies_updates_notes_and_undoes_cleanly() {
+        let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        let nbc = "NBC1|EOTS|A|105:Malfurion,64:Jaina,256:Anduin,71:Varian,261:Valeera,262:Thrall,104:Ursoc,70:Tirion|2|3|104,1468,256,252,251,72,71";
+        assert!(app.try_import_text(nbc));
+        app.rebuild_if_dirty();
+
+        let orig_ids = app.team.ids().to_vec();
+        let orig_names: Vec<Option<String>> = (0..app.team.len()).map(|i| app.team.name(i).map(str::to_string)).collect();
+        let orig_enemy_specs = app.team.enemy_specs.clone();
+        assert_eq!(app.team.enemy_stealth, 2);
+        assert_eq!(app.team.enemy_knocks, 3);
+        assert_eq!(orig_enemy_specs.len(), 7);
+        assert!(app.plan.lines.iter().any(|l| l.label == "Notes" && l.text.contains("3 knocks")));
+
+        // Reset enemy clears only enemy intel, preserves allies + names, updates Notes, pushes undo.
+        assert!(app.reset_enemy_intel());
+        assert!(app.dirty);
+        assert_eq!(app.undo_stack.last().map(|s| s.action), Some("clear enemy intel"));
+        app.rebuild_if_dirty();
+
+        assert!(!app.team.has_enemy_intel());
+        assert_eq!(app.team.enemy_stealth, 0);
+        assert_eq!(app.team.enemy_knocks, 0);
+        assert!(app.team.enemy_specs.is_empty());
+        assert_eq!(app.team.ids(), orig_ids.as_slice());
+        let after_names: Vec<Option<String>> = (0..app.team.len()).map(|i| app.team.name(i).map(str::to_string)).collect();
+        assert_eq!(after_names, orig_names);
+        assert!(app.plan.lines.iter().all(|l| !l.text.contains("3 knocks")));
+
+        // Calling reset_enemy_intel when no enemy intel is set is a strict no-op.
+        let undo_len = app.undo_stack.len();
+        assert!(!app.reset_enemy_intel());
+        assert!(!app.dirty);
+        assert_eq!(app.undo_stack.len(), undo_len);
+
+        // Ctrl+Z restores exact prior enemy counts and imported enemy specs.
+        app.undo(&ctx);
+        app.rebuild_if_dirty();
+        assert_eq!(app.team.enemy_stealth, 2);
+        assert_eq!(app.team.enemy_knocks, 3);
+        assert_eq!(app.team.enemy_specs, orig_enemy_specs);
+
+        // Intel-only empty-team state is also resettable by reset_enemy_intel.
+        app.team.clear();
+        app.dirty = true;
+        app.rebuild_if_dirty();
+        assert!(app.inc_enemy_stealth());
+        assert!(app.team.has_enemy_intel());
+        assert!(app.reset_enemy_intel());
+        assert!(!app.team.has_enemy_intel());
+    }
+
+    #[test]
+    fn enemy_intel_tooltip_lists_threat_labels_counts_and_grouped_specs() {
+        let mut team = Team::new();
+        team.enemy_stealth = 2;
+        team.enemy_knocks = 3;
+        let id = |short: &str| crate::specs::SPECS.iter().position(|s| s.short == short).unwrap() as u8;
+        team.enemy_specs = vec![
+            id("Guardian Druid"),
+            id("Unholy DK"),
+            id("Unholy DK"),
+            id("Frost DK"),
+            id("Fury Warrior"),
+            id("Pres Evoker"),
+            id("Disc Priest"),
+        ];
+        let tip = format_enemy_intel_tooltip(&team);
+        for expected in [
+            "Mobile FC",
+            "Rot/Cleave",
+            "Melee Rush",
+            "High Sustain",
+            "Tank Lobby",
+            "Stealth: 2",
+            "Knocks: 3",
+            "2x Unholy DK",
+            "Guardian Druid",
+        ] {
+            assert!(tip.contains(expected), "tooltip missing {expected:?}:\n{tip}");
+        }
+    }
+
+    #[test]
+    fn setup_enemy_strip_wraps_five_simultaneous_threat_labels_without_overflow_at_960x620() {
+        let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        theme::install(&ctx);
+        let id = |short: &str| crate::specs::SPECS.iter().position(|s| s.short == short).unwrap() as u8;
+
+        // Simultaneous 5-label comp
+        app.team.enemy_stealth = 2;
+        app.team.enemy_knocks = 2;
+        app.team.enemy_specs = vec![
+            id("Guardian Druid"),
+            id("Pres Evoker"),
+            id("Disc Priest"),
+            id("Unholy DK"),
+            id("Frost DK"),
+            id("Fury Warrior"),
+            id("Arms Warrior"),
+        ];
+        app.dirty = true;
+        app.rebuild_if_dirty();
+
+        let (_upd, _br, content_rect) = run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
+        let gap = app.last_top_bar_gap.expect("top bar gap");
+        assert!(gap >= 8.0, "top bar overlapped: gap={gap:.1}");
+        let strip_rect = app.last_setup_enemy_strip_rect.expect("setup enemy strip rect");
+        let team_rect = app.last_setup_team_panel_rect.expect("setup team panel rect");
+        assert!(
+            strip_rect.left() >= team_rect.left() - 0.5 && strip_rect.right() <= team_rect.right() + 0.5,
+            "5-label setup enemy strip overflowed horizontally: strip={strip_rect:?}, team={team_rect:?}"
+        );
+        assert!(
+            strip_rect.height() > 40.0,
+            "Row 2 wrapped badges should expand strip height beyond 1 row: {:.1}",
+            strip_rect.height()
+        );
+        let team_content = app.last_setup_team_content_size.expect("team content size");
+        let team_viewport = app.last_setup_team_viewport_size.expect("team viewport size");
+        assert!(
+            team_content.x <= team_viewport.x + 1.0,
+            "Team panel overflowed horizontally with 5 labels: content={team_content:?}, viewport={team_viewport:?}"
+        );
+        assert!(content_rect.height() > 300.0);
+
+        // Non-archetype imported enemy specs -> renders N/8 enemy badge on Row 2 cleanly.
+        app.team.enemy_specs = vec![id("Arms Warrior"), id("Frost Mage")];
+        app.dirty = true;
+        let _ = run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
+        let strip_rect_known = app.last_setup_enemy_strip_rect.expect("strip rect for known enemy count");
+        assert!(strip_rect_known.height() > 40.0);
+        assert!(strip_rect_known.right() <= team_rect.right() + 0.5);
+    }
+
+    #[test]
+    fn bridge_import_preserves_or_overwrites_manual_enemy_intel_and_keeps_watch_partial_hold() {
+        let (ctx, mut app) = test_app(Map::Ab, Side::Alliance);
+        let base_nbc = "NBC1|AB|A|105:Malfurion,64:Jaina,256:Anduin,71:Varian|0|0";
+        assert!(app.try_import_text(base_nbc));
+        app.rebuild_if_dirty();
+
+        // Manually enter enemy stealth=2, knocks=3.
+        assert!(app.inc_enemy_stealth());
+        assert!(app.inc_enemy_stealth());
+        assert!(app.inc_enemy_knocks());
+        assert!(app.inc_enemy_knocks());
+        assert!(app.inc_enemy_knocks());
+        app.rebuild_if_dirty();
+
+        // 1. Empty-enemy re-import of identical ally roster on same map/side preserves manual counts.
+        assert!(app.try_import_text(base_nbc));
+        assert_eq!(app.team.enemy_stealth, 2);
+        assert_eq!(app.team.enemy_knocks, 3);
+
+        // 2. Watch-sourced partial subset import holds in pending_partial_import without overwriting manual intel.
+        let partial_nbc = "NBC1|AB|A|105:Malfurion,64:Jaina|1|1|104";
+        assert!(!app.try_import_text_with_origin(partial_nbc, true));
+        assert!(app.pending_partial_import.is_some());
+        assert_eq!(app.team.len(), 4);
+        assert_eq!(app.team.enemy_stealth, 2);
+        assert_eq!(app.team.enemy_knocks, 3);
+
+        // 3. Non-empty enemy import on same roster overwrites manual intel cleanly and is undoable.
+        let enemy_nbc = "NBC1|AB|A|105:Malfurion,64:Jaina,256:Anduin,71:Varian|1|2|104,1468";
+        assert!(app.try_import_text(enemy_nbc));
+        assert_eq!(app.team.enemy_stealth, 1);
+        assert_eq!(app.team.enemy_knocks, 2);
+        assert_eq!(app.team.enemy_specs.len(), 2);
+        assert_eq!(app.undo_stack.last().map(|s| s.action), Some("bridge import"));
+
+        app.undo(&ctx);
+        assert_eq!(app.team.enemy_stealth, 2);
+        assert_eq!(app.team.enemy_knocks, 3);
+        assert!(app.team.enemy_specs.is_empty());
+
+        // 4. Changed ally roster with empty enemy intel overwrites manual enemy intel cleanly.
+        let changed_roster = "NBC1|AB|A|105:Malfurion,64:Jaina,256:Anduin,71:Varian,261:Valeera|0|0";
+        assert!(app.try_import_text(changed_roster));
+        assert_eq!(app.team.len(), 5);
+        assert_eq!(app.team.enemy_stealth, 0);
+        assert_eq!(app.team.enemy_knocks, 0);
+    }
+
+    #[test]
+    fn match_view_enemy_intel_bar_zero_height_when_inactive_and_width_aware_overflow_at_420x480() {
+        let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        theme::install(&ctx);
+        app.match_view = true;
+
+        // 1. Never-set inactive baseline at 420x480.
+        let (_upd, _br, content_rect) = run_setup_frame(&ctx, &mut app, MATCH_MIN_SIZE);
+        assert!(app.last_match_enemy_bar_rect.is_none(), "inactive match view must not render enemy bar");
+        assert!(app.last_match_enemy_bar_text.is_none());
+        let baseline_h = app
+            .last_match_card_viewport_h
+            .expect("match card scroll viewport height should be recorded");
+        assert!(
+            app.last_top_bar_gap.expect("top bar gap") >= 4.0,
+            "match top bar overlapped at 420x480"
+        );
+
+        // 2. Counts-only active bar at 420x480.
+        app.team.enemy_stealth = 2;
+        app.team.enemy_knocks = 3;
+        app.dirty = true;
+        let (_upd, _br, content_rect_counts) = run_setup_frame(&ctx, &mut app, MATCH_MIN_SIZE);
+        let counts_rect = app
+            .last_match_enemy_bar_rect
+            .expect("counts-only enemy bar should render in Match view");
+        let counts_text = app.last_match_enemy_bar_text.as_deref().unwrap_or("");
+        assert!(
+            counts_text.contains("2S") && counts_text.contains("3K"),
+            "narrow match bar should show compact counts: {counts_text}"
+        );
+        assert!(counts_rect.height() >= 20.0 && counts_rect.height() <= 28.0);
+        assert!(counts_rect.right() <= content_rect_counts.right() + 0.5);
+
+        // 3. Simultaneous 5-label enemy comp at 420x480 -> fits width with +N overflow and exact viewport delta.
+        let id = |short: &str| crate::specs::SPECS.iter().position(|s| s.short == short).unwrap() as u8;
+        app.team.enemy_specs = vec![
+            id("Guardian Druid"),
+            id("Pres Evoker"),
+            id("Disc Priest"),
+            id("Unholy DK"),
+            id("Frost DK"),
+            id("Fury Warrior"),
+            id("Arms Warrior"),
+        ];
+        app.dirty = true;
+        let (_upd, _br, content_rect_5) = run_setup_frame(&ctx, &mut app, MATCH_MIN_SIZE);
+        let bar_rect = app
+            .last_match_enemy_bar_rect
+            .expect("5-label enemy bar should render in Match view");
+        let bar_text = app.last_match_enemy_bar_text.as_deref().unwrap_or("");
+        assert!(
+            bar_text.contains('+'),
+            "5-label enemy bar at 420px must collapse overflow into +N: {bar_text:?}"
+        );
+        assert!(
+            bar_rect.width() <= MATCH_MIN_SIZE.x && bar_rect.right() <= content_rect_5.right() + 0.5,
+            "match enemy bar overflowed horizontally: bar={bar_rect:?}, content={content_rect_5:?}"
+        );
+        assert!(
+            app.last_top_bar_gap.expect("top bar gap with 5-label bar") >= 4.0,
+            "match top bar overlapped with 5-label bar"
+        );
+        let active_h = app
+            .last_match_card_viewport_h
+            .expect("active card viewport height should be recorded");
+        let expected_delta = bar_rect.height() + MATCH_ENEMY_BAR_BOTTOM_GAP;
+        let actual_delta = baseline_h - active_h;
+        assert!(
+            (actual_delta - expected_delta).abs() <= 1.0,
+            "active viewport height should equal baseline - (bar_h + gap): baseline={baseline_h:.1}, active={active_h:.1}, bar_h={:.1}, expected_delta={expected_delta:.1}, actual_delta={actual_delta:.1}",
+            bar_rect.height()
+        );
+        assert!(active_h >= 150.0, "match strategy card viewport squeezed: {active_h:.1}");
+
+        // 4. Resetting enemy intel restores exact never-set baseline height (0px parity).
+        assert!(app.reset_enemy_intel());
+        let (_upd, _br, _cr) = run_setup_frame(&ctx, &mut app, MATCH_MIN_SIZE);
+        assert!(app.last_match_enemy_bar_rect.is_none(), "bar must disappear after reset");
+        let restored_h = app
+            .last_match_card_viewport_h
+            .expect("restored card viewport height should be recorded");
+        assert!(
+            (restored_h - baseline_h).abs() < 0.01,
+            "exact zero-height parity failed after reset: baseline={baseline_h:.2}, restored={restored_h:.2}"
+        );
+        let _ = content_rect;
+    }
+
+    #[test]
+    fn match_view_blocks_setup_enemy_intel_and_reset_enemy_undo() {
+        let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        theme::install(&ctx);
+
+        // Setup-only manual enemy edit -> blocked from Ctrl+Z inside Match view.
+        assert!(app.inc_enemy_stealth());
+        assert_eq!(app.team.enemy_stealth, 1);
+        app.match_view = true;
+        assert!(!app.can_undo_now());
+
+        let send_ctrl_z = |ctx: &egui::Context, app: &mut BlitzApp| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, MATCH_MIN_SIZE)),
+                ..Default::default()
+            };
+            input.events.push(Event::Key {
+                key: Key::Z,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            });
+            let mut out = ctx.run_ui(input, |ui| {
+                let _ = app.render_frame(ui);
+            });
+            out.textures_delta.clear();
+        };
+
+        send_ctrl_z(&ctx, &mut app);
+        assert_eq!(app.team.enemy_stealth, 1, "Setup enemy edit must not undo inside Match view");
+
+        // Setup-only Reset enemy -> blocked from Ctrl+Z inside Match view.
+        app.match_view = false;
+        assert!(app.reset_enemy_intel());
+        assert_eq!(app.team.enemy_stealth, 0);
+        app.match_view = true;
+        assert!(!app.can_undo_now());
+        send_ctrl_z(&ctx, &mut app);
+        assert_eq!(app.team.enemy_stealth, 0, "Setup Reset enemy must not undo inside Match view");
     }
 }

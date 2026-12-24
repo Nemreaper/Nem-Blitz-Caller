@@ -43,8 +43,9 @@ The binary is built under `target/release/`. On Windows, `.\package_release.ps1`
 
 1. Pick the map and faction side on the left, then click your 8 teammate specs.
    - Right-click your own roster chip to pin it as **My spec** (auto-fills on New match).
+   - Use the **Enemy** strip below your team summary to track enemy Stealth/Knocks (left-click +1, right-click -1), view imported threat badges, or click **Reset enemy** without clearing your team.
 2. Press `Space` / `Enter` (or click any card) to copy the next `/bg` line, then paste in WoW chat.
-3. Click **Match view** (or press `M`) for a compact overlay; toggle **On top** to keep it over WoW.
+3. Click **Match view** (or press `M`) for a compact overlay (including a slim read-only Enemy Intel bar when active); toggle **On top** to keep it over WoW.
 
 ## Hotkeys
 
@@ -57,7 +58,7 @@ On macOS, use `Cmd` in place of `Ctrl`.
 | `M` | Toggle compact Match view |
 | `Ctrl + N` | New match (keeps pinned My spec) |
 | `Ctrl + V` | Paste `NBC1` comp string from NemBlitzBridge |
-| `Ctrl + Z` | Undo last roster / map / side / prefix / match action |
+| `Ctrl + Z` | Undo last roster / enemy intel / map / side / prefix / match action |
 | `Ctrl + +` / `-` / `0` | Adjust text zoom (saved automatically) |
 
 ## Optional Auto-Fill Addon (`NemBlitzBridge`)

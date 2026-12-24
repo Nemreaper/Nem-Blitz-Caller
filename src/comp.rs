@@ -72,9 +72,37 @@ impl Team {
     pub fn clear(&mut self) {
         self.ids.clear();
         self.names.clear();
+        self.clear_enemy_intel();
+    }
+
+    pub fn has_enemy_intel(&self) -> bool {
+        self.enemy_stealth > 0 || self.enemy_knocks > 0 || !self.enemy_specs.is_empty()
+    }
+
+    pub fn clear_enemy_intel(&mut self) {
         self.enemy_stealth = 0;
         self.enemy_knocks = 0;
         self.enemy_specs.clear();
+    }
+
+    pub fn adjust_enemy_stealth(&mut self, delta: i8) -> bool {
+        let next = (self.enemy_stealth as i16 + delta as i16).clamp(0, MAX_TEAM as i16) as u8;
+        if next != self.enemy_stealth {
+            self.enemy_stealth = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn adjust_enemy_knocks(&mut self, delta: i8) -> bool {
+        let next = (self.enemy_knocks as i16 + delta as i16).clamp(0, MAX_TEAM as i16) as u8;
+        if next != self.enemy_knocks {
+            self.enemy_knocks = next;
+            true
+        } else {
+            false
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -280,6 +308,30 @@ impl EnemySummary {
     /// T8: at least one tank spec in enemy_specs.
     pub fn is_tank_lobby(&self) -> bool {
         self.tanks >= 1
+    }
+
+    /// Deterministic ordered display labels derived directly from the six threat predicates.
+    pub fn threat_labels(&self) -> Vec<&'static str> {
+        let mut labels = Vec::new();
+        if self.has_mobile_fc() {
+            labels.push("Mobile FC");
+        }
+        if self.is_rot_cleave() {
+            labels.push("Rot/Cleave");
+        }
+        if self.is_melee_rush() {
+            labels.push("Melee Rush");
+        }
+        if self.is_caster_cleave() {
+            labels.push("Caster Cleave");
+        }
+        if self.is_sustain() {
+            labels.push("High Sustain");
+        }
+        if self.is_tank_lobby() {
+            labels.push("Tank Lobby");
+        }
+        labels
     }
 }
 
@@ -690,5 +742,93 @@ mod tests {
         too_many.add_named(fm, None);
         too_many.add_named(fm, None);
         assert!(!too_many.is_roster_subset_of(&full));
+    }
+
+    #[test]
+    fn enemy_intel_helpers_clamp_report_changes_and_preserve_allies_on_clear() {
+        let mut t = Team::new();
+        assert!(!t.has_enemy_intel());
+
+        // Boundary decrement at 0 is a no-op.
+        assert!(!t.adjust_enemy_stealth(-1));
+        assert_eq!(t.enemy_stealth, 0);
+        assert!(!t.adjust_enemy_knocks(-1));
+        assert_eq!(t.enemy_knocks, 0);
+        assert!(!t.has_enemy_intel());
+
+        // Increment stealth up to 8, then boundary increment at 8 is a no-op.
+        for expected in 1..=8u8 {
+            assert!(t.adjust_enemy_stealth(1));
+            assert_eq!(t.enemy_stealth, expected);
+        }
+        assert!(t.has_enemy_intel());
+        assert!(!t.adjust_enemy_stealth(1));
+        assert_eq!(t.enemy_stealth, 8);
+        assert!(t.adjust_enemy_stealth(-1));
+        assert_eq!(t.enemy_stealth, 7);
+
+        // Increment knocks up to 8, then boundary increment at 8 is a no-op.
+        for expected in 1..=8u8 {
+            assert!(t.adjust_enemy_knocks(1));
+            assert_eq!(t.enemy_knocks, expected);
+        }
+        assert!(!t.adjust_enemy_knocks(1));
+        assert_eq!(t.enemy_knocks, 8);
+        assert!(t.adjust_enemy_knocks(-1));
+        assert_eq!(t.enemy_knocks, 7);
+
+        // Add named ally slots + imported enemy specs, then clear_enemy_intel preserves allies.
+        let fm = id("Frost Mage");
+        let rd = id("Resto Druid");
+        t.add_named(rd, Some("Malfurion".to_string()));
+        t.add_named(fm, Some("Jaina".to_string()));
+        t.enemy_specs = vec![id("Sub Rogue"), id("Feral Druid")];
+        assert!(t.has_enemy_intel());
+
+        t.clear_enemy_intel();
+        assert!(!t.has_enemy_intel());
+        assert_eq!(t.enemy_stealth, 0);
+        assert_eq!(t.enemy_knocks, 0);
+        assert!(t.enemy_specs.is_empty());
+        assert_eq!(t.ids(), &[rd, fm]);
+        assert_eq!(t.name(0), Some("Malfurion"));
+        assert_eq!(t.name(1), Some("Jaina"));
+
+        // enemy_specs alone counts as enemy intel.
+        t.enemy_specs.push(id("Blood DK"));
+        assert!(t.has_enemy_intel());
+    }
+
+    #[test]
+    fn enemy_summary_threat_labels_cover_all_six_predicates_and_five_simultaneous() {
+        let mut t = Team::from_ids(&[id("Resto Druid")]);
+        assert!(t.enemy_summary().threat_labels().is_empty());
+
+        // Tank-aware Mobile FC: slow tank + mobile healer -> Tank Lobby only (no Mobile FC).
+        t.enemy_specs = vec![id("Blood DK"), id("Pres Evoker")];
+        assert_eq!(t.enemy_summary().threat_labels(), vec!["Tank Lobby"]);
+
+        // No-tank lobby with mobile healer -> Mobile FC.
+        t.enemy_specs = vec![id("MW Monk")];
+        assert_eq!(t.enemy_summary().threat_labels(), vec!["Mobile FC"]);
+
+        // Caster Cleave (4+ ranged DPS).
+        t.enemy_specs = vec![id("Frost Mage"), id("MM Hunter"), id("Balance Druid"), id("Devourer DH")];
+        assert_eq!(t.enemy_summary().threat_labels(), vec!["Caster Cleave"]);
+
+        // Simultaneous 5-label comp: Mobile FC, Rot/Cleave, Melee Rush, High Sustain, Tank Lobby.
+        t.enemy_specs = vec![
+            id("Guardian Druid"),
+            id("Pres Evoker"),
+            id("Disc Priest"),
+            id("Unholy DK"),
+            id("Frost DK"),
+            id("Fury Warrior"),
+            id("Arms Warrior"),
+        ];
+        assert_eq!(
+            t.enemy_summary().threat_labels(),
+            vec!["Mobile FC", "Rot/Cleave", "Melee Rush", "High Sustain", "Tank Lobby"]
+        );
     }
 }

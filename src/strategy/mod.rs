@@ -1650,6 +1650,127 @@ mod tests {
         assert!(dhr_quick.contains(&"Our cart neutral - 2 from mid"));
     }
 
+    #[test]
+    fn enemy_intel_all_nine_maps_priority_boundaries_and_chat_budget() {
+        let five_label_specs = vec![
+            id("Guardian Druid"),
+            id("Pres Evoker"),
+            id("Disc Priest"),
+            id("Unholy DK"),
+            id("Frost DK"),
+            id("Fury Warrior"),
+            id("Arms Warrior"),
+        ];
+        let caster_specs = vec![
+            id("Frost Mage"),
+            id("Fire Mage"),
+            id("MM Hunter"),
+            id("Devourer DH"),
+        ];
+
+        // 1. Empty team guard: even with max enemy counts and 5-label enemy specs, no orphan Notes.
+        let mut empty_with_intel = Team::new();
+        empty_with_intel.enemy_stealth = 8;
+        empty_with_intel.enemy_knocks = 8;
+        empty_with_intel.enemy_specs = five_label_specs.clone();
+        for map in Map::ALL {
+            for side in [Side::Alliance, Side::Horde] {
+                let secs = generate(map, side, &empty_with_intel);
+                assert!(secs[1].callouts.is_empty(), "{map:?} empty team emitted orphan assignments");
+                assert!(secs[1].note.is_some());
+            }
+        }
+
+        // 2. Knock-sensitive maps (AB, DHR, EOTS, SSM, TP) emit knock clauses at knocks >= 2;
+        //    non-knock maps (BFG, DWG, TOK, WSG) never emit knock clauses even at knocks == 8.
+        for map in Map::ALL {
+            let mut knocks_only = team_of(&STANDARD);
+            knocks_only.enemy_knocks = 8;
+            let notes = assignment_texts(map, &knocks_only)
+                .into_iter()
+                .find(|c| c.label == "Notes")
+                .map(|c| c.text)
+                .unwrap_or_default();
+            let has_knock_clause = notes.contains("8 knocks");
+            let knock_sensitive = matches!(map, Map::Ab | Map::Dhr | Map::Eots | Map::Ssm | Map::Tp);
+            assert_eq!(
+                has_knock_clause, knock_sensitive,
+                "{map:?} knock clause mismatch (notes={notes:?})"
+            );
+        }
+
+        // 3. Per-map priority precedence (1-enemy-clause cap):
+        //    WSG/TP: Mobile FC > stealth; EOTS/SSM: knocks > stealth; AB/DHR/TP: stealth > knocks.
+        let mut both_counts = team_of(&STANDARD);
+        both_counts.enemy_stealth = 2;
+        both_counts.enemy_knocks = 2;
+        for map in [Map::Eots, Map::Ssm] {
+            let notes = assignment_texts(map, &both_counts)
+                .into_iter()
+                .find(|c| c.label == "Notes")
+                .expect("Notes");
+            assert!(notes.text.contains("2 knocks") && !notes.text.contains("2 stealth"), "{map:?}: {}", notes.text);
+        }
+        for map in [Map::Ab, Map::Dhr, Map::Tp] {
+            let notes = assignment_texts(map, &both_counts)
+                .into_iter()
+                .find(|c| c.label == "Notes")
+                .expect("Notes");
+            assert!(notes.text.contains("2 stealth") && !notes.text.contains("2 knocks"), "{map:?}: {}", notes.text);
+        }
+        let mut fc_and_stealth = team_of(&STANDARD);
+        fc_and_stealth.enemy_stealth = 4;
+        fc_and_stealth.enemy_specs = vec![id("Guardian Druid")];
+        for map in [Map::Wsg, Map::Tp] {
+            let notes = assignment_texts(map, &fc_and_stealth)
+                .into_iter()
+                .find(|c| c.label == "Notes")
+                .expect("Notes");
+            assert!(notes.text.contains("Their FC is slippery") && !notes.text.contains("4 stealth"), "{map:?}: {}", notes.text);
+        }
+
+        // 4. All 9 maps x both sides x manual 0..=8 stealth/knocks x imported enemy specs stay <= 255 bytes.
+        let configs: [(u8, u8, &[u8]); 7] = [
+            (0, 0, &[]),
+            (2, 0, &[]),
+            (0, 2, &[]),
+            (8, 8, &[]),
+            (8, 2, &five_label_specs),
+            (2, 8, &five_label_specs),
+            (8, 8, &caster_specs),
+        ];
+        for (st, kn, especs) in configs {
+            let mut t = team_of(&STANDARD);
+            t.enemy_stealth = st;
+            t.enemy_knocks = kn;
+            t.enemy_specs = especs.to_vec();
+            for map in Map::ALL {
+                for side in [Side::Alliance, Side::Horde] {
+                    let secs = generate(map, side, &t);
+                    let mut pregate_and_assign_lines = 0usize;
+                    for (s_idx, sec) in secs.iter().enumerate() {
+                        for co in &sec.callouts {
+                            for prefix in Prefix::ALL {
+                                let lines = split(&co.text, prefix);
+                                if s_idx <= 1 && prefix == Prefix::Bg {
+                                    pregate_and_assign_lines += lines.len();
+                                }
+                                for line in lines {
+                                    assert!(line.len() <= CHAT_LIMIT, "{map:?} {side:?} ({st},{kn}) >255B: {line}");
+                                    assert!(line.is_ascii() && !line.contains('|'), "{line}");
+                                }
+                            }
+                        }
+                    }
+                    assert!(
+                        pregate_and_assign_lines <= 3,
+                        "{map:?} {side:?} ({st},{kn}) exceeded 3 pregate/assignment lines: {pregate_and_assign_lines}"
+                    );
+                }
+            }
+        }
+    }
+
     /// `cargo test print_samples -- --ignored --nocapture` prints sample output for review.
     #[test]
     #[ignore]

@@ -33,12 +33,37 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "cargo test failed" }
     }
 
-    Write-Host "Building release binary (static CRT)..." -ForegroundColor Cyan
-    cargo build --release
-    if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed" }
+    Write-Host "Building release binary (static CRT + scrubbed paths)..." -ForegroundColor Cyan
+    $CargoHome = if (-not [string]::IsNullOrWhiteSpace($env:CARGO_HOME)) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+    $RemapFlags = @(
+        "--remap-path-prefix=$CargoHome=/cargo",
+        "--remap-path-prefix=$($env:USERPROFILE)=/home",
+        "--remap-path-prefix=$Root=/src",
+        "-C", "link-arg=/PDBALTPATH:%_PDB%"
+    )
+    $TomlArray = ($RemapFlags | ForEach-Object { '"' + ($_ -replace '\\', '\\' -replace '"', '\"') + '"' }) -join ', '
+    $CargoConfigArg = "target.x86_64-pc-windows-msvc.rustflags=[$TomlArray]"
+    cargo build --release --locked --config $CargoConfigArg
+    if ($LASTEXITCODE -ne 0) { throw "cargo build --release --locked failed" }
 
     New-Item -ItemType Directory -Force -Path $Dist | Out-Null
     $ReleaseExe = Join-Path $Root "target\release\NemBlitzCaller.exe"
+
+    # Verify zero local user-profile / username paths leaked into the release binary (ASCII & UTF-16LE, case-insensitive).
+    $ExeBytes = [System.IO.File]::ReadAllBytes($ReleaseExe)
+    $ExeAscii = [System.Text.Encoding]::ASCII.GetString($ExeBytes)
+    $ExeUtf16 = [System.Text.Encoding]::Unicode.GetString($ExeBytes)
+    $LeakNeedles = @()
+    if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) { $LeakNeedles += $env:USERPROFILE }
+    if (-not [string]::IsNullOrWhiteSpace($env:USERNAME)) { $LeakNeedles += "Users\$($env:USERNAME)" }
+    foreach ($Needle in ($LeakNeedles | Select-Object -Unique)) {
+        $Pattern = [regex]::Escape($Needle)
+        $AsciiHits = [regex]::Matches($ExeAscii, $Pattern, 'IgnoreCase').Count
+        $Utf16Hits = [regex]::Matches($ExeUtf16, $Pattern, 'IgnoreCase').Count
+        if ($AsciiHits -gt 0 -or $Utf16Hits -gt 0) {
+            throw "Release binary $ReleaseExe leaked local user path '$Needle' (ASCII=$AsciiHits, UTF-16LE=$Utf16Hits)."
+        }
+    }
     $DistExe = Join-Path $Dist "NemBlitzCaller.exe"
     try {
         Copy-Item -Force $ReleaseExe $DistExe -ErrorAction Stop

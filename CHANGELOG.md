@@ -2,6 +2,18 @@
 
 All notable changes to **Nem: Blitz Caller** are documented in this file.
 
+## [0.9.0] - 2026-12-24
+
+### Enemy Intel Strip
+- **Manual Enemy Stealth & Knock Controls:** Added an interactive **Enemy** strip in Setup view with **Stealth** (0–8) and **Knocks** (0–8) counter chips (left-click +1, right-click -1, highlighted at 2+) that immediately update map-aware `Notes` callouts while staying strictly within the 255-byte WoW chat limit.
+- **Imported Enemy Comp Readout & Reset:** Surfaced imported `NemBlitzBridge` enemy threat badges (`Mobile FC`, `Rot/Cleave`, `Melee Rush`, `Caster Cleave`, `High Sustain`, `Tank Lobby`, or known enemy count) on a wrapped second row with a full enemy spec tooltip and a one-click **Reset enemy** button that clears only enemy intel without touching your 8-player ally roster.
+- **Match View Enemy Intel Banner:** Added a slim, single-line read-only Enemy Intel bar below the Match view header when enemy intel is active (occupying zero height when inactive), with width-aware `+N` overflow and full details in the hover tooltip.
+- **Undo & Reset Integration:** Added `Ctrl+Z` undo support for manual enemy intel edits and enemy-only resets (scoped to Setup view), unified **New match** / `Ctrl+N` reset availability for intel-only empty-team state while keeping Team **Clear** scoped to non-empty rosters.
+
+### Build & Release Hygiene
+- **Release Binary Path Scrubbing:** Added dynamic `--remap-path-prefix` path scrubbing, MSVC `/PDBALTPATH:%_PDB%`, and an automated ASCII/UTF-16LE user-path leak check to `package_release.ps1` and `.github/workflows/release.yml` so release binaries contain zero local user-profile paths while preserving static CRT linking.
+- **Test & Glyph Guard Hardening:** Extracted Team Clear controller methods with direct test coverage and repaired the forbidden UI glyph guard to scan all production code across `ui.rs`, `updater.rs`, and `comp.rs`.
+
 ## [0.8.2] - 2026-12-24
 
 ### Strategy & Enemy Comp
