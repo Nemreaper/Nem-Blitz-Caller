@@ -2,6 +2,11 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+#[cfg(any(windows, test))]
+use std::sync::{
+    Arc, Condvar, Mutex,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -31,6 +36,7 @@ const MATCH_SIZE_SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
 const STATUS_NOTICE_DURATION: Duration = Duration::from_secs(4);
 const MAX_UNDO: usize = 32;
 const MAX_CUSTOM_QUICK: usize = 4;
+const MAX_CUSTOM_QUICK_LEN: usize = CHAT_LIMIT - 4;
 const SETUP_MIN_SIZE: Vec2 = vec2(960.0, 620.0);
 const MATCH_MIN_SIZE: Vec2 = vec2(420.0, 480.0);
 const MATCH_DEFAULT_SIZE: Vec2 = vec2(520.0, 680.0);
@@ -68,17 +74,38 @@ impl Default for Prefs {
 
 const MAX_PREFS_BYTES: u64 = 64 * 1024;
 
+/// Sanitizes and caps a custom quick call to `MAX_CUSTOM_QUICK_LEN` (251) ASCII bytes
+/// so each custom call fits one `/bg ` chat line and cannot bloat `prefs.txt`.
+fn clean_custom_quick(raw: &str) -> String {
+    let mut clean = sanitize(raw);
+    if clean.len() > MAX_CUSTOM_QUICK_LEN {
+        clean.truncate(MAX_CUSTOM_QUICK_LEN);
+        while clean.ends_with(' ') {
+            clean.pop();
+        }
+    }
+    clean
+}
+
 impl Prefs {
     fn path() -> Option<PathBuf> {
         platform::prefs_path()
     }
 
-    fn parse(raw: &str) -> Self {
+    fn parse_checked(raw: &str) -> (Self, bool) {
         let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
         let mut prefs = Self::default();
+        let mut had_error = false;
         let (mut mw, mut mh) = (prefs.match_size.x, prefs.match_size.y);
         for line in raw.lines() {
-            let Some((k, v)) = line.split_once('=') else { continue };
+            let trimmed_line = line.trim();
+            if trimmed_line.is_empty() || trimmed_line.starts_with('#') {
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else {
+                had_error = true;
+                continue;
+            };
             match k.trim() {
                 "on_top" => prefs.on_top = v.trim() == "1",
                 "auto_watch" => prefs.auto_watch = v.trim() == "1",
@@ -96,6 +123,8 @@ impl Prefs {
                         && x.is_finite()
                     {
                         mw = x.clamp(MATCH_MIN_SIZE.x, 1200.0);
+                    } else {
+                        had_error = true;
                     }
                 }
                 "match_h" => {
@@ -103,6 +132,8 @@ impl Prefs {
                         && y.is_finite()
                     {
                         mh = y.clamp(MATCH_MIN_SIZE.y, 1200.0);
+                    } else {
+                        had_error = true;
                     }
                 }
                 "zoom" => {
@@ -110,15 +141,19 @@ impl Prefs {
                         && z.is_finite()
                     {
                         prefs.zoom = z.clamp(0.9, 1.25);
+                    } else {
+                        had_error = true;
                     }
                 }
                 "my_spec" => {
                     if let Ok(id) = v.trim().parse::<usize>() && id < SPEC_COUNT {
                         prefs.my_spec = Some(id as u8);
+                    } else {
+                        had_error = true;
                     }
                 }
                 "quick_1" | "quick_2" | "quick_3" | "quick_4" => {
-                    let clean = sanitize(v);
+                    let clean = clean_custom_quick(v);
                     if !clean.is_empty() && prefs.custom_quick.len() < MAX_CUSTOM_QUICK {
                         prefs.custom_quick.push(clean);
                     }
@@ -136,7 +171,12 @@ impl Prefs {
             }
         }
         prefs.match_size = vec2(mw, mh);
-        prefs
+        (prefs, had_error)
+    }
+
+    #[cfg(test)]
+    fn parse(raw: &str) -> Self {
+        Self::parse_checked(raw).0
     }
 
     fn serialize(&self) -> String {
@@ -160,7 +200,7 @@ impl Prefs {
             body.push_str(&format!("my_spec={id}\n"));
         }
         for (idx, q) in self.custom_quick.iter().take(MAX_CUSTOM_QUICK).enumerate() {
-            let clean = sanitize(q);
+            let clean = clean_custom_quick(q);
             if !clean.is_empty() {
                 body.push_str(&format!("quick_{}={clean}\n", idx + 1));
             }
@@ -178,30 +218,47 @@ impl Prefs {
         body
     }
 
-    fn load_from(path: &Path) -> Self {
-        let Ok(meta) = std::fs::metadata(path) else { return Self::default() };
+    /// Loads preferences from `path` and returns `(prefs, needs_backup_before_save)`.
+    /// Only `ErrorKind::NotFound` is treated as a clean default; all other read, size,
+    /// or parse errors mark `needs_backup_before_save = true` so the existing file is
+    /// backed up before the first overwrite.
+    fn load_from_with_backup(path: &Path) -> (Self, bool) {
+        let meta = match std::fs::metadata(path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Self::default(), false),
+            Err(_) => return (Self::default(), true),
+        };
         if meta.len() > MAX_PREFS_BYTES {
-            return Self::default();
+            return (Self::default(), true);
         }
-        let Ok(raw) = std::fs::read_to_string(path) else { return Self::default() };
-        Self::parse(&raw)
+        let raw = match std::fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Self::default(), false),
+            Err(_) => return (Self::default(), true),
+        };
+        Self::parse_checked(&raw)
     }
 
-    fn load() -> Self {
-        let Some(p) = Self::path() else { return Self::default() };
-        Self::load_from(&p)
+    #[cfg(test)]
+    fn load_from(path: &Path) -> Self {
+        Self::load_from_with_backup(path).0
     }
 
-    fn backup_oversized_prefs(dir: &Path, file_name: &str, path: &Path) -> Result<(), String> {
+    fn load() -> (Self, bool) {
+        let Some(p) = Self::path() else { return (Self::default(), false) };
+        Self::load_from_with_backup(&p)
+    }
+
+    fn backup_prefs_file(dir: &Path, file_name: &str, path: &Path, kind: &str) -> Result<(), String> {
         let mut src = std::fs::File::open(path)
-            .map_err(|e| format!("Failed to read oversized {}: {e}", path.display()))?;
+            .map_err(|e| format!("Failed to read {kind} {}: {e}", path.display()))?;
 
         let mut created = None;
         for idx in 0u32..=10_000 {
             let candidate = if idx == 0 {
-                dir.join(format!("{file_name}.oversized.bak"))
+                dir.join(format!("{file_name}.{kind}.bak"))
             } else {
-                dir.join(format!("{file_name}.oversized.{idx}.bak"))
+                dir.join(format!("{file_name}.{kind}.{idx}.bak"))
             };
             match std::fs::OpenOptions::new()
                 .write(true)
@@ -223,7 +280,7 @@ impl Prefs {
                 }
                 Err(e) => {
                     return Err(format!(
-                        "Failed to create backup {} for oversized {}: {e}",
+                        "Failed to create backup {} for {kind} {}: {e}",
                         candidate.display(),
                         path.display()
                     ));
@@ -233,7 +290,7 @@ impl Prefs {
 
         let Some((mut dst, backup_path)) = created else {
             return Err(format!(
-                "Failed to allocate unique backup path for oversized {}",
+                "Failed to allocate unique backup path for {kind} {}",
                 path.display()
             ));
         };
@@ -242,7 +299,7 @@ impl Prefs {
             drop(dst);
             let _ = std::fs::remove_file(&backup_path);
             return Err(format!(
-                "Failed to back up oversized {} to {}: {e}",
+                "Failed to back up {kind} {} to {}: {e}",
                 path.display(),
                 backup_path.display()
             ));
@@ -250,7 +307,7 @@ impl Prefs {
         Ok(())
     }
 
-    fn save_to(&self, path: &Path) -> Result<(), String> {
+    fn save_to_with_backup(&self, path: &Path, backup_existing: bool) -> Result<(), String> {
         let dir = path
             .parent()
             .ok_or_else(|| format!("Invalid preferences path: {}", path.display()))?;
@@ -260,18 +317,165 @@ impl Prefs {
             .ok_or_else(|| format!("Invalid preferences file name: {}", path.display()))?;
         std::fs::create_dir_all(dir)
             .map_err(|e| format!("Failed to create {}: {e}", dir.display()))?;
-        if let Ok(meta) = std::fs::metadata(path)
-            && meta.is_file()
-            && meta.len() > MAX_PREFS_BYTES
-        {
-            Self::backup_oversized_prefs(dir, file_name, path)?;
+        match std::fs::metadata(path) {
+            Ok(meta) if meta.is_file() => {
+                if meta.len() > MAX_PREFS_BYTES {
+                    Self::backup_prefs_file(dir, file_name, path, "oversized")?;
+                } else if backup_existing || std::fs::read_to_string(path).is_err() {
+                    Self::backup_prefs_file(dir, file_name, path, "unreadable")?;
+                }
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(format!("Failed to inspect {}: {e}", path.display()));
+            }
         }
         platform::write_file_atomic(dir, file_name, self.serialize().as_bytes())
     }
 
-    fn save(&self) {
-        let Some(p) = Self::path() else { return };
-        let _ = self.save_to(&p);
+    #[cfg(test)]
+    fn save_to(&self, path: &Path) -> Result<(), String> {
+        self.save_to_with_backup(path, false)
+    }
+
+    fn save(&self, backup_existing: bool) -> Result<(), String> {
+        let Some(p) = Self::path() else { return Ok(()) };
+        self.save_to_with_backup(&p, backup_existing)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClipboardImportOutcome {
+    Imported,
+    NotImported,
+    Busy,
+}
+
+#[cfg(any(windows, test))]
+struct ClipWatcher {
+    enabled: Arc<AtomicBool>,
+    changed: Arc<AtomicBool>,
+    seq_unavailable: Arc<AtomicBool>,
+    last_seen_seq: Arc<AtomicU64>,
+    stop: Arc<(Mutex<bool>, Condvar)>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(any(windows, test))]
+impl ClipWatcher {
+    #[cfg(windows)]
+    fn spawn(ctx: egui::Context, enabled: bool) -> Option<Self> {
+        Self::spawn_with(
+            ctx,
+            enabled,
+            CLIP_POLL_INTERVAL,
+            platform::clipboard_sequence_number,
+        )
+    }
+
+    fn spawn_with<F>(
+        ctx: egui::Context,
+        enabled: bool,
+        interval: Duration,
+        mut seq_fn: F,
+    ) -> Option<Self>
+    where
+        F: FnMut() -> Option<u64> + Send + 'static,
+    {
+        let initial_seq = seq_fn();
+        let enabled_flag = Arc::new(AtomicBool::new(enabled));
+        let changed_flag = Arc::new(AtomicBool::new(false));
+        let seq_unavail = Arc::new(AtomicBool::new(initial_seq.is_none()));
+        let last_seen = Arc::new(AtomicU64::new(initial_seq.unwrap_or(0)));
+        let stop = Arc::new((Mutex::new(false), Condvar::new()));
+
+        let t_enabled = Arc::clone(&enabled_flag);
+        let t_changed = Arc::clone(&changed_flag);
+        let t_unavail = Arc::clone(&seq_unavail);
+        let t_last_seen = Arc::clone(&last_seen);
+        let t_stop = Arc::clone(&stop);
+
+        let handle = std::thread::Builder::new()
+            .name("nbc-clip-watch".to_string())
+            .spawn(move || {
+                let (lock, cvar) = &*t_stop;
+                let mut stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    if *stopped {
+                        break;
+                    }
+                    let (guard, _) = cvar
+                        .wait_timeout(stopped, interval)
+                        .unwrap_or_else(|e| e.into_inner());
+                    stopped = guard;
+                    if *stopped {
+                        break;
+                    }
+                    drop(stopped);
+
+                    if t_enabled.load(Ordering::Acquire) {
+                        match seq_fn() {
+                            Some(seq) => {
+                                t_unavail.store(false, Ordering::Release);
+                                let prev = t_last_seen.load(Ordering::Acquire);
+                                if seq != prev {
+                                    t_last_seen.store(seq, Ordering::Release);
+                                    t_changed.store(true, Ordering::Release);
+                                    ctx.request_repaint();
+                                }
+                            }
+                            None => {
+                                if !t_unavail.swap(true, Ordering::AcqRel) {
+                                    ctx.request_repaint();
+                                }
+                            }
+                        }
+                    }
+
+                    stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
+                }
+            })
+            .ok()?;
+
+        Some(Self {
+            enabled: enabled_flag,
+            changed: changed_flag,
+            seq_unavailable: seq_unavail,
+            last_seen_seq: last_seen,
+            stop,
+            handle: Some(handle),
+        })
+    }
+
+    fn set_enabled(&self, on: bool) {
+        self.enabled.store(on, Ordering::Release);
+    }
+
+    fn is_seq_unavailable(&self) -> bool {
+        self.seq_unavailable.load(Ordering::Acquire)
+    }
+
+    fn take_changed(&self) -> bool {
+        self.changed.swap(false, Ordering::AcqRel)
+    }
+
+    fn sync_seq(&self, seq: u64) {
+        self.last_seen_seq.store(seq, Ordering::Release);
+    }
+}
+
+#[cfg(any(windows, test))]
+impl Drop for ClipWatcher {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.stop;
+        if let Ok(mut stopped) = lock.lock() {
+            *stopped = true;
+            cvar.notify_all();
+        }
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
     }
 }
 
@@ -460,6 +664,9 @@ pub struct BlitzApp {
     last_clip_poll: Option<Instant>,
     last_clip_seq: Option<u64>,
     last_imported_nbc: Option<String>,
+    clip_retry_at: Option<Instant>,
+    #[cfg(any(windows, test))]
+    clip_watcher: Option<ClipWatcher>,
     clipboard: Box<dyn ClipboardBackend>,
     /// `(message, is_error, created_at)` shown briefly for clipboard errors or partial imports.
     status_notice: Option<(String, bool, Instant)>,
@@ -477,6 +684,7 @@ pub struct BlitzApp {
     entered_match_maximized: bool,
     zoom: f32,
     persist_prefs: bool,
+    prefs_backup_needed: bool,
     #[cfg(test)]
     prefs_path_override: Option<PathBuf>,
     #[cfg(test)]
@@ -515,6 +723,8 @@ pub struct BlitzApp {
     /// Snapshot of widget focus at the start of the frame so Space/Enter cannot double-fire after clear_focus.
     had_focus_at_frame_start: bool,
     brand_tex: TextureHandle,
+    /// User's saved custom AddOns path from prefs, preserved even when its drive is temporarily unavailable.
+    saved_addons_dir: Option<PathBuf>,
     custom_addons_dir: Option<PathBuf>,
     detected_addons_dir: Option<PathBuf>,
     bridge_status: BridgeStatus,
@@ -532,7 +742,11 @@ impl BlitzApp {
         let brand_tex = cc.egui_ctx.load_texture("nem_brand_icon", img, TextureOptions::LINEAR);
 
         let persist_prefs = demo_state.is_none();
-        let prefs = if persist_prefs { Prefs::load() } else { Prefs::default() };
+        let (prefs, prefs_backup_needed) = if persist_prefs {
+            Prefs::load()
+        } else {
+            (Prefs::default(), false)
+        };
         if prefs.on_top {
             cc.egui_ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop));
         }
@@ -566,8 +780,9 @@ impl BlitzApp {
 
         let plan = Plan::build(map, side, &team, prefs.prefix, &prefs.custom_quick);
         let n = plan.lines.len();
-        let (custom_addons_dir, detected_addons_dir, bridge_status, bridge_banner_dismissed, bridge_drawer_open) =
+        let (saved_addons_dir, custom_addons_dir, detected_addons_dir, bridge_status, bridge_banner_dismissed, bridge_drawer_open) =
             if persist_prefs {
+                let saved = prefs.addons_dir.clone();
                 let (custom, detected) = platform::resolve_startup_addons_dirs(
                     prefs.addons_dir,
                     platform::detect_wow_retail_addons_dir,
@@ -580,14 +795,22 @@ impl BlitzApp {
                 let dismissed = prefs.bridge_banner_dismissed;
                 let open = !dismissed
                     && matches!(status, BridgeStatus::NotInstalled | BridgeStatus::UpdateAvailable { .. });
-                (custom, detected, status, dismissed, open)
+                (saved, custom, detected, status, dismissed, open)
             } else {
-                (None, None, BridgeStatus::NotInstalled, true, false)
+                (None, None, None, BridgeStatus::NotInstalled, true, false)
             };
         let mut updater = UpdaterController::new();
         if persist_prefs {
             updater.start_check(false, cc.egui_ctx.clone());
         }
+        #[cfg(windows)]
+        let clip_watcher = if persist_prefs {
+            ClipWatcher::spawn(cc.egui_ctx.clone(), prefs.auto_watch)
+        } else {
+            None
+        };
+        #[cfg(all(not(windows), test))]
+        let clip_watcher = None;
         Self {
             map,
             built_map: map,
@@ -600,6 +823,9 @@ impl BlitzApp {
             last_clip_poll: None,
             last_clip_seq: None,
             last_imported_nbc: None,
+            clip_retry_at: None,
+            #[cfg(any(windows, test))]
+            clip_watcher,
             clipboard: Box::new(SystemClipboard::new()),
             status_notice: None,
             pending_partial_import: None,
@@ -615,6 +841,7 @@ impl BlitzApp {
             entered_match_maximized: false,
             zoom: prefs.zoom,
             persist_prefs,
+            prefs_backup_needed,
             #[cfg(test)]
             prefs_path_override: None,
             #[cfg(test)]
@@ -638,6 +865,7 @@ impl BlitzApp {
             held_open: HashSet::new(),
             had_focus_at_frame_start: false,
             brand_tex,
+            saved_addons_dir,
             custom_addons_dir,
             detected_addons_dir,
             bridge_status,
@@ -657,21 +885,29 @@ impl BlitzApp {
             zoom: self.zoom,
             my_spec: self.my_spec,
             custom_quick: self.custom_quick.clone(),
-            addons_dir: self.custom_addons_dir.clone(),
+            addons_dir: self
+                .custom_addons_dir
+                .clone()
+                .or_else(|| self.saved_addons_dir.clone()),
             bridge_banner_dismissed: self.bridge_banner_dismissed,
         }
     }
 
-    fn save_prefs(&self) {
+    fn save_prefs(&mut self) {
         if !self.persist_prefs {
             return;
         }
+        let backup = self.prefs_backup_needed;
         #[cfg(test)]
         if let Some(path) = &self.prefs_path_override {
-            let _ = self.current_prefs().save_to(path);
+            if self.current_prefs().save_to_with_backup(path, backup).is_ok() {
+                self.prefs_backup_needed = false;
+            }
             return;
         }
-        self.current_prefs().save();
+        if self.current_prefs().save(backup).is_ok() {
+            self.prefs_backup_needed = false;
+        }
     }
 
     fn active_addons_dir(&self) -> Option<&Path> {
@@ -681,6 +917,12 @@ impl BlitzApp {
     }
 
     fn refresh_bridge_status(&mut self) {
+        if self.custom_addons_dir.is_none()
+            && let Some(saved) = &self.saved_addons_dir
+            && platform::is_valid_wow_addons_dir(saved)
+        {
+            self.custom_addons_dir = Some(saved.clone());
+        }
         self.bridge_status = self
             .active_addons_dir()
             .map(bridge_installer::detect_status)
@@ -690,6 +932,7 @@ impl BlitzApp {
     fn browse_wow_addons_folder(&mut self) {
         if let Some(chosen) = bridge_installer::pick_wow_addons_folder(self.active_addons_dir()) {
             if platform::is_valid_wow_addons_dir(&chosen) {
+                self.saved_addons_dir = Some(chosen.clone());
                 self.custom_addons_dir = Some(chosen);
                 self.bridge_notice = None;
                 self.refresh_bridge_status();
@@ -709,6 +952,7 @@ impl BlitzApp {
             None => match bridge_installer::pick_wow_addons_folder(None) {
                 Some(chosen) => {
                     if platform::is_valid_wow_addons_dir(&chosen) {
+                        self.saved_addons_dir = Some(chosen.clone());
                         self.custom_addons_dir = Some(chosen.clone());
                         self.save_prefs();
                     }
@@ -781,7 +1025,12 @@ impl BlitzApp {
             }
             return false;
         };
-        if from_watch && imp.map == self.map && imp.side == self.side && imp.team.len() < self.team.len() {
+        if from_watch
+            && imp.map == self.map
+            && imp.side == self.side
+            && imp.team.len() < self.team.len()
+            && imp.team.is_roster_subset_of(&self.team)
+        {
             let trimmed = raw.trim().to_string();
             self.last_imported_nbc = Some(trimmed.clone());
             self.pending_partial_import = Some((imp, trimmed));
@@ -795,25 +1044,33 @@ impl BlitzApp {
         self.try_import_text_with_origin(raw, false)
     }
 
-    fn try_import_clipboard(&mut self, only_if_new: bool) -> bool {
+    fn try_import_clipboard_outcome(&mut self, only_if_new: bool) -> ClipboardImportOutcome {
         let seq = self.clipboard.sequence_number();
         if only_if_new
             && let Some(cur_seq) = seq
             && self.last_clip_seq == Some(cur_seq)
         {
-            return false;
+            return ClipboardImportOutcome::NotImported;
         }
 
         let text = match self.clipboard.get_text() {
             Ok(ClipboardRead::Text(t)) => {
                 if let Some(cur_seq) = seq {
                     self.last_clip_seq = Some(cur_seq);
+                    #[cfg(any(windows, test))]
+                    if let Some(w) = &self.clip_watcher {
+                        w.sync_seq(cur_seq);
+                    }
                 }
                 t
             }
             Ok(ClipboardRead::Empty) => {
                 if let Some(cur_seq) = seq {
                     self.last_clip_seq = Some(cur_seq);
+                    #[cfg(any(windows, test))]
+                    if let Some(w) = &self.clip_watcher {
+                        w.sync_seq(cur_seq);
+                    }
                 }
                 if !only_if_new {
                     self.set_status_notice(
@@ -822,13 +1079,13 @@ impl BlitzApp {
                         Instant::now(),
                     );
                 }
-                return false;
+                return ClipboardImportOutcome::NotImported;
             }
             Err(_) => {
                 if !only_if_new {
                     self.set_status_notice("Clipboard busy, try again".to_string(), true, Instant::now());
                 }
-                return false;
+                return ClipboardImportOutcome::Busy;
             }
         };
 
@@ -837,29 +1094,75 @@ impl BlitzApp {
             if !only_if_new {
                 self.set_status_notice("No valid Blitz Bridge comp on clipboard".to_string(), true, Instant::now());
             }
-            return false;
+            return ClipboardImportOutcome::NotImported;
         }
         if only_if_new && seq.is_none() && self.last_imported_nbc.as_deref() == Some(trimmed) {
-            return false;
+            return ClipboardImportOutcome::NotImported;
         }
-        self.try_import_text_with_origin(trimmed, only_if_new)
+        if self.try_import_text_with_origin(trimmed, only_if_new) {
+            ClipboardImportOutcome::Imported
+        } else {
+            ClipboardImportOutcome::NotImported
+        }
+    }
+
+    fn try_import_clipboard(&mut self, only_if_new: bool) -> bool {
+        self.try_import_clipboard_outcome(only_if_new) == ClipboardImportOutcome::Imported
     }
 
     fn poll_auto_watch(&mut self, ctx: &egui::Context, now: Instant) {
         if !self.auto_watch || !self.persist_prefs {
+            #[cfg(any(windows, test))]
+            if let Some(w) = &self.clip_watcher {
+                w.set_enabled(false);
+            }
+            self.clip_retry_at = None;
             return;
         }
-        let due = self
-            .last_clip_poll
-            .is_none_or(|prev| now.saturating_duration_since(prev) >= CLIP_POLL_INTERVAL);
-        if due {
+
+        #[cfg(any(windows, test))]
+        let (watcher_active, woken_by_watcher) = if let Some(w) = &self.clip_watcher {
+            w.set_enabled(true);
+            (!w.is_seq_unavailable(), w.take_changed())
+        } else {
+            (false, false)
+        };
+        #[cfg(not(any(windows, test)))]
+        let (watcher_active, woken_by_watcher) = (false, false);
+
+        let retry_due = self.clip_retry_at.is_some_and(|t| now >= t);
+        let should_poll = if woken_by_watcher || retry_due {
+            true
+        } else if watcher_active {
+            self.last_clip_poll.is_none()
+        } else {
+            self.last_clip_poll
+                .is_none_or(|prev| now.saturating_duration_since(prev) >= CLIP_POLL_INTERVAL)
+        };
+
+        if should_poll {
             self.last_clip_poll = Some(now);
-            if self.try_import_clipboard(true) {
-                self.rebuild_if_dirty();
-                ctx.request_repaint();
+            match self.try_import_clipboard_outcome(true) {
+                ClipboardImportOutcome::Imported => {
+                    self.clip_retry_at = None;
+                    self.rebuild_if_dirty();
+                    ctx.request_repaint();
+                }
+                ClipboardImportOutcome::NotImported => {
+                    self.clip_retry_at = None;
+                }
+                ClipboardImportOutcome::Busy => {
+                    self.clip_retry_at = Some(now + CLIP_POLL_INTERVAL);
+                }
             }
         }
-        ctx.request_repaint_after(CLIP_POLL_INTERVAL);
+
+        if let Some(retry_at) = self.clip_retry_at {
+            let rem = retry_at.saturating_duration_since(now).max(Duration::from_millis(16));
+            ctx.request_repaint_after(rem);
+        } else if !watcher_active {
+            ctx.request_repaint_after(CLIP_POLL_INTERVAL);
+        }
     }
 
     fn schedule_match_size_save(&mut self, clamped: Vec2, now: Instant) -> bool {
@@ -1092,6 +1395,10 @@ impl BlitzApp {
             return false;
         }
         self.last_clip_seq = self.clipboard.sequence_number();
+        #[cfg(any(windows, test))]
+        if let (Some(w), Some(s)) = (&self.clip_watcher, self.last_clip_seq) {
+            w.sync_seq(s);
+        }
         if self.status_notice.as_ref().is_some_and(|(_, is_err, _)| *is_err) {
             self.status_notice = None;
         }
@@ -1276,6 +1583,15 @@ impl BlitzApp {
                     if w_resp.clicked() {
                         clear_focus(ui, w_resp.id);
                         self.auto_watch = !self.auto_watch;
+                        if self.auto_watch {
+                            self.last_clip_poll = None;
+                        } else {
+                            self.clip_retry_at = None;
+                        }
+                        #[cfg(any(windows, test))]
+                        if let Some(w) = &self.clip_watcher {
+                            w.set_enabled(self.auto_watch);
+                        }
                         self.save_prefs();
                     }
 
@@ -2551,6 +2867,7 @@ impl BlitzApp {
         ui.horizontal(|ui| {
             let can_add = self.custom_quick.len() < MAX_CUSTOM_QUICK;
             let te = egui::TextEdit::singleline(&mut self.custom_draft)
+                .char_limit(MAX_CUSTOM_QUICK_LEN)
                 .hint_text(if can_add {
                     "Add custom quick call..."
                 } else {
@@ -2561,7 +2878,7 @@ impl BlitzApp {
             if can_add && resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 add_custom = true;
             }
-            if small_button(ui, "Add", can_add && !sanitize(&self.custom_draft).is_empty()).clicked() {
+            if small_button(ui, "Add", can_add && !clean_custom_quick(&self.custom_draft).is_empty()).clicked() {
                 add_custom = true;
             }
         });
@@ -2577,7 +2894,7 @@ impl BlitzApp {
             });
         }
         if add_custom && self.custom_quick.len() < MAX_CUSTOM_QUICK {
-            let clean = sanitize(&self.custom_draft);
+            let clean = clean_custom_quick(&self.custom_draft);
             if !clean.is_empty() {
                 self.custom_quick.push(clean);
                 self.custom_draft.clear();
@@ -3727,6 +4044,8 @@ mod state_tests {
             last_clip_poll: None,
             last_clip_seq: None,
             last_imported_nbc: None,
+            clip_retry_at: None,
+            clip_watcher: None,
             clipboard: Box::new(FakeClipboard(Rc::clone(&clip_state))),
             status_notice: None,
             pending_partial_import: None,
@@ -3742,6 +4061,7 @@ mod state_tests {
             entered_match_maximized: false,
             zoom: 1.0,
             persist_prefs: false,
+            prefs_backup_needed: false,
             prefs_path_override: None,
             last_top_bar_gap: None,
             last_custom_editor_rendered: false,
@@ -3762,6 +4082,7 @@ mod state_tests {
             held_open: HashSet::new(),
             had_focus_at_frame_start: false,
             brand_tex,
+            saved_addons_dir: None,
             custom_addons_dir: None,
             detected_addons_dir: None,
             bridge_status: BridgeStatus::NotInstalled,
@@ -4506,49 +4827,98 @@ mod state_tests {
         let (ctx, mut app, clip) = test_app_with_clip(Map::Eots, Side::Alliance);
         app.auto_watch = true;
         app.persist_prefs = true;
+        // test_app roster has unnamed specs [104, 1480, 105, 258, 263, 72, 63, 253].
         assert_eq!(app.team.len(), 8);
 
-        let partial = "NBC1|EOTS|A|105:Malfurion,64:Jaina|0|0".to_string();
+        // Subset of current roster (Resto Druid 105 + Fire Mage 63) IS held until manual Paste.
+        let partial_subset = "NBC1|EOTS|A|105:Malfurion,63:Jaina|0|0".to_string();
         {
             let mut st = clip.borrow_mut();
             st.seq = Some(77);
-            st.text = Some(partial);
+            st.text = Some(partial_subset);
         }
 
         let t0 = Instant::now();
         app.poll_auto_watch(&ctx, t0);
-        // Full 8/8 roster must NOT be silently overwritten by a 2/8 watched export on the same map & side.
         assert_eq!(app.team.len(), 8);
         assert_eq!(app.pending_partial_import.as_ref().map(|(imp, _)| imp.team.len()), Some(2));
+
+        // F3: New match on the SAME map & side with a non-subset short roster (Frost Mage 64 not in current
+        // 8/8 roster) applies IMMEDIATELY and is undoable via Ctrl+Z.
+        {
+            let mut st = clip.borrow_mut();
+            st.seq = Some(78);
+            st.text = Some("NBC1|EOTS|A|105:Malfurion,64:Jaina|0|0".to_string());
+        }
+        app.poll_auto_watch(&ctx, t0 + Duration::from_secs(1));
+        assert_eq!(app.side, Side::Alliance);
+        assert_eq!(app.team.len(), 2);
+        assert!(app.pending_partial_import.is_none());
+
+        // Undo restores the previous 8/8 roster cleanly.
+        app.undo(&ctx);
+        app.rebuild_if_dirty();
+        assert_eq!(app.team.len(), 8);
 
         // Opposite-side watched import on the same map IS a new match and imports immediately.
         {
             let mut st = clip.borrow_mut();
-            st.seq = Some(78);
-            st.text = Some("NBC1|EOTS|H|105:Malfurion,64:Jaina|0|0".to_string());
+            st.seq = Some(79);
+            st.text = Some("NBC1|EOTS|H|105:Malfurion,63:Jaina|0|0".to_string());
         }
-        app.poll_auto_watch(&ctx, t0 + Duration::from_secs(1));
+        app.poll_auto_watch(&ctx, t0 + Duration::from_secs(2));
         assert_eq!(app.side, Side::Horde);
         assert_eq!(app.team.len(), 2);
         assert!(app.pending_partial_import.is_none());
 
-        // Restore Alliance 8/8, trigger same-side partial guard again, then verify manual Paste overrides.
+        // Restore Alliance 8/8, trigger same-side subset guard again, then verify manual Paste overrides.
         app.undo(&ctx);
         app.rebuild_if_dirty();
         assert_eq!(app.side, Side::Alliance);
         assert_eq!(app.team.len(), 8);
         {
             let mut st = clip.borrow_mut();
-            st.seq = Some(79);
-            st.text = Some("NBC1|EOTS|A|105:Malfurion,64:Jaina|0|0".to_string());
+            st.seq = Some(80);
+            st.text = Some("NBC1|EOTS|A|105:Malfurion,63:Jaina|0|0".to_string());
         }
-        app.poll_auto_watch(&ctx, t0 + Duration::from_secs(2));
+        app.poll_auto_watch(&ctx, t0 + Duration::from_secs(3));
         assert_eq!(app.team.len(), 8);
         assert!(app.pending_partial_import.is_some());
         assert!(app.try_import_clipboard(false));
         app.rebuild_if_dirty();
         assert_eq!(app.team.len(), 2);
         assert!(app.pending_partial_import.is_none());
+
+        // F3 named-vs-named check: on a full named 8/8 roster, same specs with DIFFERENT player names
+        // is a new match (not a subset) and applies immediately, whereas matching names IS held.
+        assert!(app.try_import_text(
+            "NBC1|EOTS|A|104:BearA,1480:DhA,105:DruidA,258:PriestA,263:ShamA,72:WarA,63:MageA,253:HuntA|0|0"
+        ));
+        app.rebuild_if_dirty();
+        assert_eq!(app.team.len(), 8);
+
+        // Same specs + matching names -> held.
+        {
+            let mut st = clip.borrow_mut();
+            st.seq = Some(81);
+            st.text = Some("NBC1|EOTS|A|105:DruidA,63:MageA|0|0".to_string());
+        }
+        app.poll_auto_watch(&ctx, t0 + Duration::from_secs(4));
+        assert_eq!(app.team.len(), 8);
+        assert!(app.pending_partial_import.is_some());
+
+        // Same specs + different player names -> new match, applies immediately and is undoable.
+        {
+            let mut st = clip.borrow_mut();
+            st.seq = Some(82);
+            st.text = Some("NBC1|EOTS|A|105:NewDruid,63:NewMage|0|0".to_string());
+        }
+        app.poll_auto_watch(&ctx, t0 + Duration::from_secs(5));
+        assert_eq!(app.team.len(), 2);
+        assert!(app.pending_partial_import.is_none());
+        app.undo(&ctx);
+        app.rebuild_if_dirty();
+        assert_eq!(app.team.len(), 8);
     }
 
     #[test]
@@ -4690,7 +5060,6 @@ mod state_tests {
         assert_eq!(parsed.custom_quick.len(), MAX_CUSTOM_QUICK);
     }
 
-    #[cfg(windows)]
     #[test]
     fn prefs_save_to_preserves_existing_file_on_readonly_target() {
         let dir = std::env::temp_dir().join(format!(
@@ -4708,22 +5077,48 @@ mod state_tests {
         original.save_to(&prefs_path).unwrap();
         let original_bytes = std::fs::read(&prefs_path).unwrap();
 
-        let mut perms = std::fs::metadata(&prefs_path).unwrap().permissions();
-        perms.set_readonly(true);
-        std::fs::set_permissions(&prefs_path, perms).unwrap();
-
         let updated = Prefs { on_top: false, zoom: 0.95, ..Prefs::default() };
-        assert!(updated.save_to(&prefs_path).is_err());
-        assert_eq!(std::fs::read(&prefs_path).unwrap(), original_bytes);
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
-            assert!(!name.contains(".tmp."), "unexpected temp file left behind: {name}");
+
+        #[cfg(windows)]
+        {
+            let mut perms = std::fs::metadata(&prefs_path).unwrap().permissions();
+            perms.set_readonly(true);
+            std::fs::set_permissions(&prefs_path, perms).unwrap();
+
+            assert!(updated.save_to(&prefs_path).is_err());
+            assert_eq!(std::fs::read(&prefs_path).unwrap(), original_bytes);
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+                assert!(!name.contains(".tmp."), "unexpected temp file left behind: {name}");
+            }
+
+            let mut perms = std::fs::metadata(&prefs_path).unwrap().permissions();
+            perms.set_readonly(false);
+            std::fs::set_permissions(&prefs_path, perms).unwrap();
+            updated.save_to(&prefs_path).expect("retry after clearing readonly should succeed");
         }
 
-        let mut perms = std::fs::metadata(&prefs_path).unwrap().permissions();
-        perms.set_readonly(false);
-        std::fs::set_permissions(&prefs_path, perms).unwrap();
-        updated.save_to(&prefs_path).expect("retry after clearing readonly should succeed");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            // On Unix, atomic rename replaces a readonly file unless the parent directory is readonly.
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let res = updated.save_to(&prefs_path);
+            let still_original = std::fs::read(&prefs_path).unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            // Non-root users get PermissionDenied and preserve the existing file with zero leftover tmps.
+            if res.is_err() {
+                assert_eq!(still_original, original_bytes);
+                for entry in std::fs::read_dir(&dir).unwrap() {
+                    let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+                    assert!(!name.contains(".tmp."), "unexpected temp file left behind: {name}");
+                }
+            }
+            updated.save_to(&prefs_path).expect("retry after restoring dir permissions should succeed");
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4996,5 +5391,296 @@ mod state_tests {
         assert_eq!(Prefs::load_from(&prefs_path), p2);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn f6_unreadable_and_corrupt_prefs_backed_up_before_first_save_while_not_found_is_clean() {
+        let dir = std::env::temp_dir().join(format!(
+            "nbc_f6_prefs_backup_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 1. Missing file (ErrorKind::NotFound) -> clean default, needs_backup = false, zero backups created.
+        let missing_path = dir.join("missing_prefs.txt");
+        let (loaded_missing, needs_backup) = Prefs::load_from_with_backup(&missing_path);
+        assert_eq!(loaded_missing, Prefs::default());
+        assert!(!needs_backup, "NotFound must be treated as a clean default");
+
+        // 2. Corrupt binary / invalid UTF-8 prefs.txt -> needs_backup = true; first app save backs it up.
+        let corrupt_dir = dir.join("corrupt");
+        std::fs::create_dir_all(&corrupt_dir).unwrap();
+        let corrupt_path = corrupt_dir.join("prefs.txt");
+        let corrupt_bytes = vec![0xFF, 0xFE, 0x00, 0x80, 0xC3, b'x'];
+        std::fs::write(&corrupt_path, &corrupt_bytes).unwrap();
+
+        let (loaded_corrupt, needs_backup_corrupt) = Prefs::load_from_with_backup(&corrupt_path);
+        assert_eq!(loaded_corrupt, Prefs::default());
+        assert!(needs_backup_corrupt, "invalid UTF-8 prefs.txt must request backup before first save");
+
+        let (_ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        app.persist_prefs = true;
+        app.prefs_backup_needed = needs_backup_corrupt;
+        app.prefs_path_override = Some(corrupt_path.clone());
+        app.on_top = true;
+        app.save_prefs();
+        assert!(!app.prefs_backup_needed, "backup flag clears after first successful save");
+
+        let bak_path = corrupt_dir.join("prefs.txt.unreadable.bak");
+        assert!(bak_path.is_file(), "corrupt prefs.txt must be backed up before overwrite");
+        assert_eq!(std::fs::read(&bak_path).unwrap(), corrupt_bytes);
+        assert!(Prefs::load_from(&corrupt_path).on_top);
+
+        // Subsequent normal save does NOT create a second backup.
+        app.on_top = false;
+        app.save_prefs();
+        assert!(!corrupt_dir.join("prefs.txt.unreadable.1.bak").exists());
+
+        // 3. Parse-error prefs.txt (malformed lines without '=') -> needs_backup = true; unique backup created.
+        let parse_err_bytes = b"on_top=1\ncorrupted_line_without_equals\nzoom=not_a_float\n";
+        std::fs::write(&corrupt_path, parse_err_bytes).unwrap();
+        let (loaded_parse, needs_backup_parse) = Prefs::load_from_with_backup(&corrupt_path);
+        assert!(loaded_parse.on_top);
+        assert!(needs_backup_parse, "malformed prefs lines must trigger backup before overwrite");
+        app.prefs_backup_needed = needs_backup_parse;
+        app.save_prefs();
+        let bak_1 = corrupt_dir.join("prefs.txt.unreadable.1.bak");
+        assert!(bak_1.is_file(), "second backup must allocate unique numbered filename");
+        assert_eq!(std::fs::read(&bak_1).unwrap(), parse_err_bytes);
+
+        // 4. Windows transient sharing lock at load time -> needs_backup = true; once unlocked, backed up.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+
+            let lock_dir = dir.join("locked");
+            std::fs::create_dir_all(&lock_dir).unwrap();
+            let lock_path = lock_dir.join("prefs.txt");
+            let orig_bytes = b"on_top=1\nzoom=1.20\n";
+            std::fs::write(&lock_path, orig_bytes).unwrap();
+
+            let guard = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .share_mode(0)
+                .open(&lock_path)
+                .expect("exclusive lock");
+            let (loaded_locked, needs_backup_locked) = Prefs::load_from_with_backup(&lock_path);
+            assert_eq!(loaded_locked, Prefs::default());
+            assert!(needs_backup_locked, "transient lock error must NOT be treated as NotFound");
+            drop(guard);
+
+            let (_ctx2, mut app2) = test_app(Map::Eots, Side::Alliance);
+            app2.persist_prefs = true;
+            app2.prefs_backup_needed = needs_backup_locked;
+            app2.prefs_path_override = Some(lock_path.clone());
+            app2.save_prefs();
+            assert_eq!(
+                std::fs::read(lock_dir.join("prefs.txt.unreadable.bak")).unwrap(),
+                orig_bytes
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn f6_unplugged_addons_dir_is_preserved_across_prefs_saves() {
+        let dir = std::env::temp_dir().join(format!(
+            "nbc_f6_unplugged_addons_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let prefs_path = dir.join("prefs.txt");
+        let unplugged_addons = dir
+            .join("ExternalDriveWoW")
+            .join("_retail_")
+            .join("Interface")
+            .join("AddOns");
+
+        // Startup resolves unavailable saved path to active custom=None, but BlitzApp preserves saved_addons_dir.
+        let (active_custom, _detected) =
+            platform::resolve_startup_addons_dirs(Some(unplugged_addons.clone()), || None);
+        assert_eq!(active_custom, None);
+
+        let (_ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        app.persist_prefs = true;
+        app.prefs_path_override = Some(prefs_path.clone());
+        app.saved_addons_dir = Some(unplugged_addons.clone());
+        app.custom_addons_dir = active_custom;
+
+        // Toggling another setting and saving prefs must preserve the saved AddOns path.
+        app.on_top = true;
+        app.save_prefs();
+        let reloaded = Prefs::load_from(&prefs_path);
+        assert!(reloaded.on_top);
+        assert_eq!(
+            reloaded.addons_dir,
+            Some(unplugged_addons.clone()),
+            "temporarily unavailable AddOns path must not be deleted on prefs save"
+        );
+
+        // Once the drive is plugged back in, refresh_bridge_status re-activates custom_addons_dir.
+        std::fs::create_dir_all(unplugged_addons.parent().unwrap().parent().unwrap()).unwrap();
+        app.refresh_bridge_status();
+        assert_eq!(app.custom_addons_dir, Some(unplugged_addons));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn f8_clip_watcher_wakes_on_change_bypasses_due_retries_on_busy_and_falls_back_on_none() {
+        let (ctx, mut app, clip) = test_app_with_clip(Map::Eots, Side::Alliance);
+        app.auto_watch = true;
+        app.persist_prefs = true;
+
+        // Controllable sequence source: 0 represents `None` (unavailable), >= 1 represents `Some(seq)`.
+        let seq_src = Arc::new(AtomicU64::new(10));
+        let seq_src_thread = Arc::clone(&seq_src);
+        let watcher = ClipWatcher::spawn_with(
+            ctx.clone(),
+            true,
+            Duration::from_millis(10),
+            move || {
+                let v = seq_src_thread.load(Ordering::Acquire);
+                (v != 0).then_some(v)
+            },
+        )
+        .expect("clip watcher thread should spawn");
+        app.clip_watcher = Some(watcher);
+
+        {
+            let mut st = clip.borrow_mut();
+            st.seq = Some(10);
+            st.text = Some("ordinary text".to_string());
+        }
+
+        // Initial poll reads once and syncs sequence.
+        let t0 = Instant::now();
+        app.poll_auto_watch(&ctx, t0);
+        assert_eq!(clip.borrow().read_calls, 1);
+        assert!(app.clip_retry_at.is_none());
+
+        // While idle with unchanged sequence, even after 10s, poll_auto_watch performs ZERO reads.
+        app.poll_auto_watch(&ctx, t0 + Duration::from_secs(10));
+        assert_eq!(clip.borrow().read_calls, 1);
+
+        // Sequence changes -> watcher signals `changed` -> poll_auto_watch bypasses 700ms due check immediately.
+        {
+            let mut st = clip.borrow_mut();
+            st.seq = Some(11);
+            st.text = Some("NBC1|AB|H|105:Malfurion,64:Jaina|1|0".to_string());
+        }
+        seq_src.store(11, Ordering::Release);
+        let wait_deadline = Instant::now() + Duration::from_secs(1);
+        while !app.clip_watcher.as_ref().unwrap().changed.load(Ordering::Acquire)
+            && Instant::now() < wait_deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            app.clip_watcher.as_ref().unwrap().changed.load(Ordering::Acquire),
+            "watcher thread must signal changed on sequence increment"
+        );
+        // Call poll_auto_watch only 5ms after the previous poll (well below 700ms) -> must import immediately!
+        let t_wake = t0 + Duration::from_millis(5);
+        app.last_clip_poll = Some(t0);
+        app.poll_auto_watch(&ctx, t_wake);
+        assert_eq!(clip.borrow().read_calls, 2);
+        assert_eq!(app.map, Map::Ab);
+        assert_eq!(app.side, Side::Horde);
+        assert_eq!(app.team.len(), 2);
+
+        // Busy clipboard on wake -> schedules 700ms retry, then succeeds once free.
+        {
+            let mut st = clip.borrow_mut();
+            st.seq = Some(12);
+            st.text = Some("NBC1|WSG|A|105:Malfurion,64:Jaina,261:Valeera|0|0".to_string());
+            st.fail_read = true;
+        }
+        seq_src.store(12, Ordering::Release);
+        let wait_deadline = Instant::now() + Duration::from_secs(1);
+        while !app.clip_watcher.as_ref().unwrap().changed.load(Ordering::Acquire)
+            && Instant::now() < wait_deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let t_busy = t_wake + Duration::from_millis(20);
+        app.poll_auto_watch(&ctx, t_busy);
+        assert_eq!(clip.borrow().read_calls, 3);
+        assert_eq!(app.clip_retry_at, Some(t_busy + CLIP_POLL_INTERVAL));
+        assert_eq!(app.map, Map::Ab, "failed busy read leaves previous map intact");
+
+        // Before 700ms retry expires -> no premature retry.
+        clip.borrow_mut().fail_read = false;
+        app.poll_auto_watch(&ctx, t_busy + Duration::from_millis(300));
+        assert_eq!(clip.borrow().read_calls, 3);
+
+        // At 700ms retry -> succeeds and clears clip_retry_at.
+        app.poll_auto_watch(&ctx, t_busy + CLIP_POLL_INTERVAL);
+        assert_eq!(clip.borrow().read_calls, 4);
+        assert!(app.clip_retry_at.is_none());
+        assert_eq!(app.map, Map::Wsg);
+        assert_eq!(app.team.len(), 3);
+
+        // Sequence becomes unavailable (`None`) -> watcher flags seq_unavailable and timer fallback resumes.
+        seq_src.store(0, Ordering::Release);
+        let wait_deadline = Instant::now() + Duration::from_secs(1);
+        while !app.clip_watcher.as_ref().unwrap().is_seq_unavailable() && Instant::now() < wait_deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.clip_watcher.as_ref().unwrap().is_seq_unavailable());
+        {
+            let mut st = clip.borrow_mut();
+            st.seq = None;
+            st.text = Some("NBC1|BFG|H|105:Malfurion|0|0".to_string());
+        }
+        let t_fallback = t_busy + CLIP_POLL_INTERVAL * 2;
+        app.poll_auto_watch(&ctx, t_fallback);
+        assert_eq!(app.map, Map::Bfg);
+        assert_eq!(app.side, Side::Horde);
+    }
+
+    #[test]
+    fn f9_custom_quick_calls_are_capped_at_251_bytes_in_parse_add_and_serialize() {
+        // 1. Prefs::parse truncates huge custom quick calls to <= 251 bytes.
+        let giant = "a".repeat(100_000);
+        let raw = format!("quick_1={giant}\nquick_2={giant}\nquick_3={giant}\nquick_4={giant}\n");
+        let parsed = Prefs::parse(&raw);
+        assert_eq!(parsed.custom_quick.len(), MAX_CUSTOM_QUICK);
+        for q in &parsed.custom_quick {
+            assert_eq!(q.len(), MAX_CUSTOM_QUICK_LEN);
+        }
+
+        // 2. Prefs::serialize with oversized programmatic custom_quick stays well below 64 KiB.
+        let bloated = Prefs {
+            custom_quick: vec!["z".repeat(40_000); MAX_CUSTOM_QUICK],
+            ..Prefs::default()
+        };
+        let serialized = bloated.serialize();
+        assert!(
+            (serialized.len() as u64) < MAX_PREFS_BYTES,
+            "serialized prefs must stay well under 64 KiB, got {} bytes",
+            serialized.len()
+        );
+        let round_trip = Prefs::parse(&serialized);
+        assert_eq!(round_trip.custom_quick.len(), MAX_CUSTOM_QUICK);
+        for q in &round_trip.custom_quick {
+            assert_eq!(q.len(), MAX_CUSTOM_QUICK_LEN);
+        }
+
+        // 3. clean_custom_quick used on add truncates > 251 chars cleanly without trailing space.
+        let drafted = format!("{} tail", "word ".repeat(80));
+        let cleaned = clean_custom_quick(&drafted);
+        assert!(cleaned.len() <= MAX_CUSTOM_QUICK_LEN);
+        assert!(!cleaned.ends_with(' '));
     }
 }

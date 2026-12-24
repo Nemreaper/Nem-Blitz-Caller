@@ -2,6 +2,21 @@
 
 All notable changes to **Nem: Blitz Caller** are documented in this file.
 
+## [0.8.2] - 2026-12-24
+
+### Strategy & Enemy Comp
+- **Tank-Aware Enemy FC Detection:** In matches with an enemy tank, WSG and Twin Peaks no longer misclassify Preservation Evoker or Mistweaver Monk healers as mobile enemy flag carriers when a slow tank is carrying.
+
+### NemBlitzBridge Addon
+- **Scoreboard & Inspect Merge:** Merged scoreboard and inspect spec data with a Retail Midnight secret-GUID guard and throttled roster updates to keep pre-gate exports accurate without redundant refreshes.
+- **Back-to-Back Match & Faction Fixes:** Switched roster change detection to multiset diffing so consecutive matches on the same map always refresh cleanly, and fixed cross-faction scoreboard faction detection.
+- **Modern API & Localization:** Preferred `C_SpecializationInfo` over deprecated specialization APIs and registered localized spec names for non-English WoW clients.
+
+### Desktop App Reliability & Performance
+- **Event-Driven Windows Clipboard Watcher:** Replaced idle clipboard polling on Windows with an event-driven clipboard listener.
+- **Preferences & Path Safety:** Backed up corrupt or unreadable `prefs.txt` files safely before recovery and preserved saved WoW AddOns paths when a target drive is temporarily unplugged.
+- **Updater & Runtime Hardening:** Enforced strict SemVer prerelease comparisons for update checks, enforced a 251-byte limit on custom quick-call messages, and switched release panic handling to unwind with a graceful cleanup guard.
+
 ## [0.8.1] - 2026-12-23
 
 ### Reliability & Security Hardening

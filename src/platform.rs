@@ -190,9 +190,10 @@ pub fn is_valid_wow_addons_dir(addons_dir: &Path) -> bool {
     has_flavor_name || interface_dir.is_dir()
 }
 
-/// Resolves startup `(custom_addons_dir, detected_addons_dir)`.
+/// Resolves startup `(active_custom_addons_dir, detected_addons_dir)`.
 /// Keeps `saved` and skips probing fixed drive paths when `saved` already passes validation;
-/// otherwise discards the stale saved path and falls back to `detect()`.
+/// otherwise falls back to `detect()` for the active session without requiring callers to erase
+/// a temporarily unavailable saved path (e.g. an unplugged drive).
 pub fn resolve_startup_addons_dirs<F>(
     saved: Option<PathBuf>,
     detect: F,

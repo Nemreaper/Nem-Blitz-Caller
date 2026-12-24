@@ -66,9 +66,56 @@ impl SemVer {
         Self::parse_strict(bare)
     }
 
+    #[cfg(test)]
     pub fn is_newer_than(&self, current: &Self) -> bool {
         self > current
     }
+
+    /// True when this stable release version (`self`) is newer than the running `current` build.
+    /// An equal stable release (e.g. `0.9.0`) is newer than a prerelease build (`0.9.0-rc.1`).
+    pub fn is_newer_than_build(&self, current: &BuildVersion) -> bool {
+        *self > current.core || (current.is_prerelease && *self == current.core)
+    }
+}
+
+/// Parsed running build version: strict 3-component ASCII core plus prerelease marker.
+/// Optional `+build` metadata is accepted and ignored during precedence comparison.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuildVersion {
+    pub core: SemVer,
+    pub is_prerelease: bool,
+}
+
+impl BuildVersion {
+    pub fn parse(s: &str) -> Option<Self> {
+        let without_build = match s.split_once('+') {
+            Some((left, build)) => {
+                if !is_valid_semver_suffix(build) {
+                    return None;
+                }
+                left
+            }
+            None => s,
+        };
+        let (core_str, is_prerelease) = match without_build.split_once('-') {
+            Some((core, pre)) => {
+                if !is_valid_semver_suffix(pre) {
+                    return None;
+                }
+                (core, true)
+            }
+            None => (without_build, false),
+        };
+        let core = SemVer::parse_strict(core_str)?;
+        Some(Self { core, is_prerelease })
+    }
+}
+
+fn is_valid_semver_suffix(suffix: &str) -> bool {
+    !suffix.is_empty()
+        && suffix
+            .split('.')
+            .all(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
 }
 
 impl std::fmt::Display for SemVer {
@@ -137,7 +184,28 @@ fn summarize_release_body(body: Option<&str>) -> Option<String> {
     None
 }
 
+#[cfg(test)]
 fn evaluate_release_json(json_bytes: &[u8], current: &SemVer) -> Result<Option<ReleaseInfo>, String> {
+    evaluate_release_json_for_build(
+        json_bytes,
+        &BuildVersion { core: *current, is_prerelease: false },
+    )
+}
+
+#[cfg(test)]
+fn evaluate_release_json_for_version(
+    json_bytes: &[u8],
+    current_version: &str,
+) -> Result<Option<ReleaseInfo>, String> {
+    let current = BuildVersion::parse(current_version)
+        .ok_or_else(|| format!("unparseable current version: {current_version:?}"))?;
+    evaluate_release_json_for_build(json_bytes, &current)
+}
+
+fn evaluate_release_json_for_build(
+    json_bytes: &[u8],
+    current: &BuildVersion,
+) -> Result<Option<ReleaseInfo>, String> {
     let release: GhRelease =
         serde_json::from_slice(json_bytes).map_err(|e| format!("invalid release JSON: {e}"))?;
 
@@ -149,7 +217,7 @@ fn evaluate_release_json(json_bytes: &[u8], current: &SemVer) -> Result<Option<R
         return Ok(None);
     };
 
-    if !latest.is_newer_than(current) {
+    if !latest.is_newer_than_build(current) {
         return Ok(None);
     }
 
@@ -520,6 +588,19 @@ impl UpdaterController {
     }
 
     pub fn start_check(&mut self, manual: bool, ctx: egui::Context) {
+        self.start_check_with(manual, ctx, run_release_check, |f| {
+            std::thread::Builder::new()
+                .name("nbc-updater".to_string())
+                .spawn(f)
+                .map(|_| ())
+        });
+    }
+
+    fn start_check_with<W, S>(&mut self, manual: bool, ctx: egui::Context, work: W, spawn: S)
+    where
+        W: FnOnce() -> Result<Option<ReleaseInfo>, ()> + Send + 'static,
+        S: FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<()>,
+    {
         if matches!(self.state, UpdaterState::Checking { .. }) {
             return;
         }
@@ -531,11 +612,34 @@ impl UpdaterController {
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
 
-        std::thread::spawn(move || {
-            let result = run_release_check();
+        struct RepaintOnDrop(egui::Context);
+        impl Drop for RepaintOnDrop {
+            fn drop(&mut self) {
+                self.0.request_repaint();
+            }
+        }
+
+        let job: Box<dyn FnOnce() + Send> = Box::new(move || {
+            // Drop order is reverse of declaration: `tx` drops before `_repaint_guard`,
+            // so even on a worker panic unwind the UI wakes immediately to see Disconnected.
+            let _repaint_guard = RepaintOnDrop(ctx);
+            let tx = tx;
+            let result = work();
             let _ = tx.send(WorkerEvent::CheckDone { manual, result });
-            ctx.request_repaint();
         });
+
+        if spawn(job).is_err() {
+            self.rx = None;
+            if manual {
+                self.state = UpdaterState::Error {
+                    message: MSG_CHECK_FAILED.to_string(),
+                    release_url: GITHUB_RELEASES_URL.to_string(),
+                };
+                self.drawer_open = true;
+            } else {
+                self.state = UpdaterState::Idle;
+            }
+        }
     }
 
     pub fn poll(&mut self) {
@@ -601,14 +705,12 @@ impl UpdaterController {
 }
 
 fn run_release_check() -> Result<Option<ReleaseInfo>, ()> {
-    let Some(current) = SemVer::parse_strict(CURRENT_VERSION) else {
-        return Ok(None);
-    };
+    let current = BuildVersion::parse(CURRENT_VERSION).ok_or(())?;
     let agent = build_http_agent();
     let deadline = Instant::now() + METADATA_TIMEOUT;
     let resp = fetch_with_manual_redirects(&agent, GITHUB_LATEST_RELEASE_API, deadline).map_err(|_| ())?;
     let body = read_bounded_bytes(resp, MAX_METADATA_BYTES, deadline).map_err(|_| ())?;
-    evaluate_release_json(&body, &current).map_err(|_| ())
+    evaluate_release_json_for_build(&body, &current).map_err(|_| ())
 }
 
 // ---------------------------------------------------------------- unit tests
@@ -900,5 +1002,123 @@ mod tests {
         ctrl.poll();
         assert!(!ctrl.is_busy(), "disconnected worker must clear Checking state");
         assert!(matches!(ctrl.state(), UpdaterState::Error { .. }));
+    }
+
+    #[test]
+    fn prerelease_builds_see_equal_and_newer_stable_releases_and_reject_unparseable_current() {
+        let release_090 = br#"{
+            "tag_name": "v0.9.0",
+            "draft": false,
+            "prerelease": false,
+            "html_url": "https://github.com/Nemreaper/Nem-Blitz-Caller/releases/tag/v0.9.0",
+            "body": "Stable release"
+        }"#;
+
+        // Equal stable release IS newer than a prerelease build (0.9.0 > 0.9.0-rc.1).
+        let info = evaluate_release_json_for_version(release_090, "0.9.0-rc.1")
+            .expect("prerelease current version should parse")
+            .expect("stable v0.9.0 should be newer than 0.9.0-rc.1");
+        assert_eq!(info.version, "0.9.0");
+
+        // Prerelease with build metadata also sees equal stable release.
+        let info_meta = evaluate_release_json_for_version(release_090, "0.9.0-beta.2+sha.abc123")
+            .unwrap()
+            .expect("stable v0.9.0 should be newer than 0.9.0-beta.2+sha.abc123");
+        assert_eq!(info_meta.version, "0.9.0");
+
+        // Newer stable release is also seen from an older prerelease build.
+        let info_newer = evaluate_release_json_for_version(release_090, "0.8.9-rc.1")
+            .unwrap()
+            .expect("v0.9.0 should be newer than 0.8.9-rc.1");
+        assert_eq!(info_newer.version, "0.9.0");
+
+        // Older stable release is NOT offered to a newer prerelease build.
+        assert_eq!(
+            evaluate_release_json_for_version(release_090, "0.9.1-rc.1").unwrap(),
+            None
+        );
+
+        // Stable build with build metadata is equal to stable release (not older).
+        assert_eq!(
+            evaluate_release_json_for_version(release_090, "0.9.0+build.42").unwrap(),
+            None
+        );
+
+        // Unparseable current version returns Err (never silently Ok(None)).
+        for bad in ["", "not-a-version", "0.9", "0.9.0-", "0.9.0+", "0.9.0-rc..1", "01.0.0-rc.1"] {
+            assert!(
+                evaluate_release_json_for_version(release_090, bad).is_err(),
+                "expected Err for unparseable current version {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn start_check_maps_thread_spawn_errors_cleanly_and_recovers_from_worker_panic() {
+        let ctx = egui::Context::default();
+
+        // Manual check spawn error -> Error state with drawer open, not stuck in Checking.
+        let mut ctrl = UpdaterController::new();
+        ctrl.start_check_with(
+            true,
+            ctx.clone(),
+            || Ok(None),
+            |_job| Err(io::Error::new(io::ErrorKind::WouldBlock, "os thread limit")),
+        );
+        assert!(!ctrl.is_busy());
+        assert!(matches!(ctrl.state(), UpdaterState::Error { .. }));
+        assert!(ctrl.drawer_open());
+
+        // Background check spawn error -> Idle silently, drawer stays closed.
+        let mut bg = UpdaterController::new();
+        bg.start_check_with(
+            false,
+            ctx.clone(),
+            || Ok(None),
+            |_job| Err(io::Error::new(io::ErrorKind::WouldBlock, "os thread limit")),
+        );
+        assert!(!bg.is_busy());
+        assert_eq!(bg.state(), &UpdaterState::Idle);
+        assert!(!bg.drawer_open());
+
+        // Real worker thread panic unwinds cleanly (requires panic = "unwind") and poll() recovers.
+        let mut panic_ctrl = UpdaterController::new();
+        let (done_tx, done_rx) = mpsc::channel();
+        panic_ctrl.start_check_with(
+            true,
+            ctx,
+            move || -> Result<Option<ReleaseInfo>, ()> {
+                struct Signal(mpsc::Sender<()>);
+                impl Drop for Signal {
+                    fn drop(&mut self) {
+                        let _ = self.0.send(());
+                    }
+                }
+                let _sig = Signal(done_tx);
+                panic!("simulated updater worker panic");
+            },
+            |job| std::thread::Builder::new().name("nbc-updater-panic-test".to_string()).spawn(job).map(|_| ()),
+        );
+        done_rx.recv_timeout(Duration::from_secs(2)).expect("panicking worker should unwind");
+        // Wait briefly for `tx` to finish dropping on the unwinding thread.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while panic_ctrl.is_busy() && Instant::now() < deadline {
+            panic_ctrl.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!panic_ctrl.is_busy(), "controller must recover from panicking worker");
+        assert!(matches!(panic_ctrl.state(), UpdaterState::Error { .. }));
+        assert!(panic_ctrl.drawer_open());
+
+        // Release profile must configure panic = "unwind" so worker crash recovery works in release builds.
+        let cargo_toml = include_str!("../Cargo.toml");
+        assert!(
+            cargo_toml.contains("panic = \"unwind\""),
+            "Cargo.toml [profile.release] must use panic = \"unwind\""
+        );
+        assert!(
+            !cargo_toml.contains("panic = \"abort\""),
+            "Cargo.toml must not use panic = \"abort\""
+        );
     }
 }

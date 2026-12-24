@@ -1294,14 +1294,34 @@ mod tests {
         }
 
         // WSG / TP: T3 > T1 > T2 (TP only) > T7.
-        // Sustain only (Pres/MW absent? Wait: T7 requires Pres or MW, which ALSO triggers T3 on WSG/TP!
-        // Confirm T3 wins over T7 on WSG/TP as mandated by 4.3 order T3, T1, T2, T7.)
+        // Without an enemy tank, Pres Evoker triggers T3 and wins over T7 on WSG/TP.
         let mut sustain_enemy = base.clone();
         sustain_enemy.enemy_specs = vec![id("Pres Evoker"), id("Disc Priest"), id("Arms Warrior"), id("Frost Mage")];
         for map in [Map::Wsg, Map::Tp] {
             let notes = assignment_texts(map, &sustain_enemy).into_iter().find(|c| c.label == "Notes").unwrap();
             assert!(notes.text.starts_with("Their FC is slippery"), "{map:?} T3 beats T7: {}", notes.text);
             assert!(!notes.text.contains("Strong enemy heals"), "{map:?} 1-enemy-clause cap: {}", notes.text);
+        }
+
+        // F1 regression: in a tank match with slow tank [Blood DK, Pres Evoker] + enemy_stealth=2,
+        // Pres Evoker does NOT carry, so WSG/TP emit the stealth clause (NOT "Their FC is slippery").
+        let mut slow_tank_and_pres = base.clone();
+        slow_tank_and_pres.enemy_specs = vec![id("Blood DK"), id("Pres Evoker")];
+        slow_tank_and_pres.enemy_stealth = 2;
+        for map in [Map::Wsg, Map::Tp] {
+            let notes = assignment_texts(map, &slow_tank_and_pres).into_iter().find(|c| c.label == "Notes").unwrap();
+            assert!(notes.text.contains("2 stealth"), "{map:?} expected stealth clause: {}", notes.text);
+            assert!(!notes.text.contains("Their FC is slippery"), "{map:?} must not emit FC clause: {}", notes.text);
+        }
+
+        // F1 regression: [Pres Evoker] alone (no enemy tank) DOES trigger "Their FC is slippery".
+        let mut pres_no_tank = base.clone();
+        pres_no_tank.enemy_specs = vec![id("Pres Evoker")];
+        pres_no_tank.enemy_stealth = 2;
+        for map in [Map::Wsg, Map::Tp] {
+            let notes = assignment_texts(map, &pres_no_tank).into_iter().find(|c| c.label == "Notes").unwrap();
+            assert!(notes.text.starts_with("Their FC is slippery"), "{map:?} expected FC clause: {}", notes.text);
+            assert!(!notes.text.contains("2 stealth"), "{map:?} T3 outranks T1: {}", notes.text);
         }
 
         // AB / BFG / DWG: T1 > T5/T6 > T2 (AB only).

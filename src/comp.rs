@@ -102,6 +102,57 @@ impl Team {
         a == b
     }
 
+    /// True when `self` is a multiset subset of `other`, matching spec IDs and
+    /// requiring equal player names whenever both matched slots have a name.
+    /// Ignores slot order and enemy intel.
+    pub fn is_roster_subset_of(&self, other: &Self) -> bool {
+        if self.len() > other.len() {
+            return false;
+        }
+        let mut checked = [false; MAX_TEAM];
+        for i in 0..self.len() {
+            if checked[i] {
+                continue;
+            }
+            let spec_id = self.ids[i];
+            let mut in_named: Vec<&str> = Vec::new();
+            let mut in_total = 0usize;
+            for k in i..self.len() {
+                if self.ids[k] == spec_id {
+                    checked[k] = true;
+                    in_total += 1;
+                    if let Some(nm) = self.name(k) {
+                        in_named.push(nm);
+                    }
+                }
+            }
+            let mut cur_named: Vec<&str> = Vec::new();
+            let mut cur_unnamed = 0usize;
+            for j in 0..other.len() {
+                if other.ids[j] == spec_id {
+                    if let Some(nm) = other.name(j) {
+                        cur_named.push(nm);
+                    } else {
+                        cur_unnamed += 1;
+                    }
+                }
+            }
+            if in_total > cur_named.len() + cur_unnamed {
+                return false;
+            }
+            for nm in in_named {
+                if let Some(pos) = cur_named.iter().position(|&c| c == nm) {
+                    cur_named.swap_remove(pos);
+                } else if cur_unnamed > 0 {
+                    cur_unnamed -= 1;
+                } else {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     pub fn spec(&self, slot: usize) -> &'static Spec {
         spec(self.ids[slot])
     }
@@ -152,6 +203,7 @@ impl Team {
     /// When `enemy_specs` is empty (unknown), all counts are 0 and threat flags are false.
     pub fn enemy_summary(&self) -> EnemySummary {
         let mut es = EnemySummary { known: self.enemy_specs.len(), ..Default::default() };
+        let mut has_mobile_tank = false;
         let mut has_mobile_healer = false;
         let mut has_priest_healer = false;
         for &id in &self.enemy_specs {
@@ -168,8 +220,8 @@ impl Team {
             ) {
                 es.rot_cleave += 1;
             }
-            if matches!(s.wow_spec_id, 1468 | 270 | 104 | 73 | 268 | 581) {
-                es.mobile_fc = true;
+            if matches!(s.wow_spec_id, 104 | 73 | 268 | 581) {
+                has_mobile_tank = true;
             }
             if matches!(s.wow_spec_id, 1468 | 270) {
                 has_mobile_healer = true;
@@ -178,6 +230,7 @@ impl Team {
                 has_priest_healer = true;
             }
         }
+        es.mobile_fc = if es.tanks > 0 { has_mobile_tank } else { has_mobile_healer };
         es.sustain = has_mobile_healer && has_priest_healer;
         es
     }
@@ -197,7 +250,9 @@ pub struct EnemySummary {
 }
 
 impl EnemySummary {
-    /// T3: mobile or tank flag carrier (Pres, MW, Guardian, Prot War, Brew, Veng DH).
+    /// T3: mobile enemy flag carrier. In tank lobbies (`tanks > 0`), only mobile tanks
+    /// (Guardian, Prot War, Brew, Veng DH) qualify because tanks carry; in no-tank lobbies
+    /// (`tanks == 0`), mobile healers (Pres, MW) qualify.
     pub fn has_mobile_fc(&self) -> bool {
         self.mobile_fc
     }
@@ -571,5 +626,69 @@ mod tests {
         t.enemy_specs = vec![id("Blood DK")];
         assert!(t.enemy_summary().is_tank_lobby());
         assert!(!t.enemy_summary().has_mobile_fc());
+
+        // F1: in a tank lobby, a mobile healer (Pres/MW) does NOT carry, so slow tank + Pres/MW is NOT mobile_fc.
+        t.enemy_specs = vec![id("Blood DK"), id("Pres Evoker")];
+        assert!(t.enemy_summary().is_tank_lobby());
+        assert!(!t.enemy_summary().has_mobile_fc());
+
+        t.enemy_specs = vec![id("Prot Pally"), id("MW Monk")];
+        assert!(t.enemy_summary().is_tank_lobby());
+        assert!(!t.enemy_summary().has_mobile_fc());
+
+        // Mobile tanks in tank lobbies DO trigger mobile_fc.
+        for tank in ["Guardian Druid", "Prot Warrior", "Brew Monk", "Veng DH"] {
+            t.enemy_specs = vec![id(tank), id("Disc Priest")];
+            assert!(t.enemy_summary().has_mobile_fc(), "{tank} should trigger mobile_fc");
+        }
+
+        // No-tank lobby with Pres Evoker or MW Monk triggers mobile_fc.
+        for heal in ["Pres Evoker", "MW Monk"] {
+            t.enemy_specs = vec![id(heal)];
+            assert!(!t.enemy_summary().is_tank_lobby());
+            assert!(t.enemy_summary().has_mobile_fc(), "{heal} without tank should trigger mobile_fc");
+        }
+    }
+
+    #[test]
+    fn roster_subset_matches_multiset_specs_and_names() {
+        let fm = id("Frost Mage");
+        let rd = id("Resto Druid");
+        let sub = id("Sub Rogue");
+
+        let mut full = Team::new();
+        full.add_named(rd, Some("Malfurion".to_string()));
+        full.add_named(fm, Some("Jaina".to_string()));
+        full.add_named(fm, Some("Khadgar".to_string()));
+        full.add_named(sub, None);
+
+        // Exact named subset in different order -> true.
+        let mut sub_named = Team::new();
+        sub_named.add_named(fm, Some("Khadgar".to_string()));
+        sub_named.add_named(rd, Some("Malfurion".to_string()));
+        assert!(sub_named.is_roster_subset_of(&full));
+
+        // Named incoming matching unnamed current slot -> true.
+        let mut named_vs_unnamed = Team::new();
+        named_vs_unnamed.add_named(sub, Some("Valeera".to_string()));
+        assert!(named_vs_unnamed.is_roster_subset_of(&full));
+
+        // Unnamed incoming + named incoming for duplicate spec -> exact match avoids false negative.
+        let mut mixed_dup = Team::new();
+        mixed_dup.add_named(fm, None);
+        mixed_dup.add_named(fm, Some("Jaina".to_string()));
+        assert!(mixed_dup.is_roster_subset_of(&full));
+
+        // Different player name when both sides have names -> false.
+        let mut wrong_name = Team::new();
+        wrong_name.add_named(rd, Some("Tyrande".to_string()));
+        assert!(!wrong_name.is_roster_subset_of(&full));
+
+        // Too many copies of a spec -> false.
+        let mut too_many = Team::new();
+        too_many.add_named(fm, None);
+        too_many.add_named(fm, None);
+        too_many.add_named(fm, None);
+        assert!(!too_many.is_roster_subset_of(&full));
     }
 }

@@ -2,7 +2,16 @@
 -- Exports map, faction, teammate specs/names, enemy stealth/knock counts, and enemy spec IDs
 -- as an NBC1 string for one-keypress Ctrl+C auto-import into Nem: Blitz Caller.
 
-local ADDON_NAME = ...
+-- luacheck: read globals C_PvP C_SpecializationInfo C_Timer CanInspect ChatFontNormal CreateFrame
+-- luacheck: read globals Enum GetBattlefieldArenaFaction GetClassInfo GetInspectSpecialization
+-- luacheck: read globals GetInstanceInfo GetNumClasses GetNumGroupMembers
+-- luacheck: read globals GetNumSpecializationsForClassID GetSpecialization GetSpecializationInfo
+-- luacheck: read globals GetSpecializationInfoForClassID GetTime IsControlKeyDown IsInRaid
+-- luacheck: read globals IsMetaKeyDown NotifyInspect RequestBattlefieldScoreData UIParent
+-- luacheck: read globals UnitExists UnitFactionGroup UnitGUID UnitIsUnit UnitName
+-- luacheck: read globals issecretvalue wipe
+-- luacheck: globals SLASH_NEMBLITZBRIDGE1 SLASH_NEMBLITZBRIDGE2 SlashCmdList
+
 local PREFIX = "NBC1"
 
 -- Known retail instanceIDs for the 9 Battleground Blitz maps.
@@ -73,8 +82,14 @@ local function buildSpecLookup()
                 or 3
             for idx = 1, numSpecs do
                 local specID, specName = GetSpecializationInfoForClassID(classID, idx)
-                if specID and specName then
+                if specID and specName and specName ~= "" then
                     specIDByClass[classToken][specName] = specID
+                end
+                for gender = 2, 3 do
+                    local gSpecID, gSpecName = GetSpecializationInfoForClassID(classID, idx, gender)
+                    if gSpecID and gSpecName and gSpecName ~= "" then
+                        specIDByClass[classToken][gSpecName] = gSpecID
+                    end
                 end
             end
         end
@@ -108,7 +123,7 @@ local function isMatchEngaged()
     return false
 end
 
-local function detectSide()
+local function detectSide(allowHomeFactionFallback)
     if GetBattlefieldArenaFaction then
         local f = GetBattlefieldArenaFaction()
         if not isSecret(f) then
@@ -116,21 +131,41 @@ local function detectSide()
             if f == 0 then return "H" end
         end
     end
-    local fg = UnitFactionGroup("player")
-    if fg == "Horde" then return "H" end
-    return "A"
+    if C_PvP and C_PvP.GetScoreInfoByPlayerGuid and UnitGUID then
+        local pguid = UnitGUID("player")
+        if pguid and not isSecret(pguid) then
+            local info = C_PvP.GetScoreInfoByPlayerGuid(pguid)
+            if info and not isSecret(info) and not isSecret(info.faction) then
+                if info.faction == 1 then return "A" end
+                if info.faction == 0 then return "H" end
+            end
+        end
+    end
+    if allowHomeFactionFallback and UnitFactionGroup then
+        local fg = UnitFactionGroup("player")
+        if fg and not isSecret(fg) and fg == "Horde" then return "H" end
+        return "A"
+    end
+    return nil
 end
 
--- Inspect cache for raid1..raid8 fallback when scoreboard is secret or empty.
+-- Inspect cache for raid1..raid8 fallback when scoreboard is secret or partial.
 local inspectSpecByGUID = {}
 local inspectQueue = {}
 local lastInspectAt = 0
+local lastRosterScoreReqAt = -2
 
 local function getSelfSpecID()
-    local idx = GetSpecialization and GetSpecialization()
-    if not idx then return nil end
-    local id = GetSpecializationInfo(idx)
-    return (id and id > 0) and id or nil
+    local getSpec = (C_SpecializationInfo and C_SpecializationInfo.GetSpecialization)
+        or GetSpecialization
+    local getSpecInfo = (C_SpecializationInfo and C_SpecializationInfo.GetSpecializationInfo)
+        or GetSpecializationInfo
+    if not getSpec or not getSpecInfo then return nil end
+    local idx = getSpec()
+    if not idx or isSecret(idx) then return nil end
+    local id = getSpecInfo(idx)
+    if not id or isSecret(id) then return nil end
+    return (id > 0) and id or nil
 end
 
 local function queueRaidInspects()
@@ -152,22 +187,30 @@ local function queueRaidInspects()
     end
 end
 
+local function formatAllyEntry(specID, nm)
+    return (nm and nm ~= "") and (specID .. ":" .. nm) or tostring(specID)
+end
+
 local function buildExportString(forceMap)
     buildSpecLookup()
     local mapCode = forceMap or detectMap()
     if not mapCode then
-        return nil, 0, false
+        return nil, 0, nil, "not_blitz"
     end
-    local sideCode = detectSide()
+    local sideCode = detectSide(forceMap ~= nil)
+    if not sideCode then
+        return nil, 0, nil, "faction_not_ready"
+    end
     local myFactionNum = (sideCode == "A") and 1 or 0
 
     local allies = {}
     local enemyIDs = {}
     local enemyStealth = 0
     local enemyKnocks = 0
-    local usedScoreboard = false
+    local boardAllyRows = {}
+    local boardAllyByGUID = {}
 
-    -- 1. Try PvP scoreboard (works pre-gate before state 3 lockdown).
+    -- 1. Read PvP scoreboard (works pre-gate before state 3 lockdown).
     if C_PvP and C_PvP.GetScoreInfo then
         for i = 1, 24 do
             local info = C_PvP.GetScoreInfo(i)
@@ -176,11 +219,17 @@ local function buildExportString(forceMap)
                 local map = specIDByClass[info.classToken]
                 local specID = map and map[info.talentSpec]
                 if specID then
-                    usedScoreboard = true
                     if info.faction == myFactionNum then
-                        if #allies < 8 then
-                            local nm = cleanName(info.name)
-                            allies[#allies + 1] = nm ~= "" and (specID .. ":" .. nm) or tostring(specID)
+                        local safeGuid = (info.guid and not isSecret(info.guid)) and info.guid or nil
+                        local row = {
+                            guid = safeGuid,
+                            specID = specID,
+                            name = cleanName(info.name),
+                            used = false,
+                        }
+                        boardAllyRows[#boardAllyRows + 1] = row
+                        if safeGuid then
+                            boardAllyByGUID[safeGuid] = row
                         end
                     elseif info.faction == 0 or info.faction == 1 then
                         if STEALTH_SPECS[specID] then enemyStealth = enemyStealth + 1 end
@@ -194,36 +243,105 @@ local function buildExportString(forceMap)
         end
     end
 
-    -- 2. Fallback: self + raid/party inspect cache.
-    if not usedScoreboard or #allies == 0 then
-        wipe(allies)
-        local selfSpec = getSelfSpecID()
-        if selfSpec then
-            local nm = cleanName(UnitName("player"))
-            allies[#allies + 1] = nm ~= "" and (selfSpec .. ":" .. nm) or tostring(selfSpec)
+    -- 2. Assemble allies: full 8-ally scoreboard wins directly; otherwise merge player + group units
+    --    (preferring scoreboard spec over self/inspect cache) and append unmatched scoreboard rows.
+    local usedBoardAllies = false
+    local usedInspectAllies = false
+    if #boardAllyRows >= 8 then
+        for i = 1, 8 do
+            local row = boardAllyRows[i]
+            allies[#allies + 1] = formatAllyEntry(row.specID, row.name)
         end
+        usedBoardAllies = true
+    else
+        local seenGUID = {}
+        local function claimBoardRow(safeGuid, nm)
+            if safeGuid then
+                local byGuid = boardAllyByGUID[safeGuid]
+                if byGuid and not byGuid.used then
+                    byGuid.used = true
+                    return byGuid
+                end
+            end
+            if nm and nm ~= "" then
+                for _, row in ipairs(boardAllyRows) do
+                    if not row.used and not row.guid and row.name == nm then
+                        row.used = true
+                        return row
+                    end
+                end
+            end
+            return nil
+        end
+
+        local rawPGuid = UnitGUID and UnitGUID("player")
+        local safePGuid = (rawPGuid and not isSecret(rawPGuid)) and rawPGuid or nil
+        local pName = cleanName(UnitName and UnitName("player"))
+        local pRow = claimBoardRow(safePGuid, pName)
+        if pRow then
+            allies[#allies + 1] = formatAllyEntry(pRow.specID, pRow.name ~= "" and pRow.name or pName)
+            usedBoardAllies = true
+            if safePGuid then seenGUID[safePGuid] = true end
+        else
+            local selfSpec = getSelfSpecID()
+            if selfSpec then
+                allies[#allies + 1] = formatAllyEntry(selfSpec, pName)
+                usedInspectAllies = true
+                if safePGuid then seenGUID[safePGuid] = true end
+            end
+        end
+
         local n = GetNumGroupMembers and GetNumGroupMembers() or 0
         if n > 1 then
             local unitPrefix = IsInRaid() and "raid" or "party"
             local count = IsInRaid() and n or (n - 1)
             for i = 1, math.min(count, 8) do
+                if #allies >= 8 then break end
                 local unit = unitPrefix .. i
-                if UnitExists(unit) and not UnitIsUnit(unit, "player") and #allies < 8 then
-                    local guid = UnitGUID(unit)
-                    local specID = (guid and not isSecret(guid)) and inspectSpecByGUID[guid] or nil
-                    if specID then
-                        local nm = cleanName(UnitName(unit))
-                        allies[#allies + 1] = nm ~= "" and (specID .. ":" .. nm) or tostring(specID)
+                if UnitExists(unit) and not UnitIsUnit(unit, "player") then
+                    local rawGuid = UnitGUID(unit)
+                    local safeGuid = (rawGuid and not isSecret(rawGuid)) and rawGuid or nil
+                    if not (safeGuid and seenGUID[safeGuid]) then
+                        local uName = cleanName(UnitName(unit))
+                        local row = claimBoardRow(safeGuid, uName)
+                        if row then
+                            allies[#allies + 1] = formatAllyEntry(row.specID, row.name ~= "" and row.name or uName)
+                            usedBoardAllies = true
+                            if safeGuid then seenGUID[safeGuid] = true end
+                        elseif safeGuid and inspectSpecByGUID[safeGuid] then
+                            allies[#allies + 1] = formatAllyEntry(inspectSpecByGUID[safeGuid], uName)
+                            usedInspectAllies = true
+                            seenGUID[safeGuid] = true
+                        end
                     end
                 end
+            end
+        end
+
+        for _, row in ipairs(boardAllyRows) do
+            if #allies >= 8 then break end
+            if not row.used then
+                allies[#allies + 1] = formatAllyEntry(row.specID, row.name)
+                usedBoardAllies = true
             end
         end
     end
 
     local slotsStr = table.concat(allies, ",")
     local enemyStr = table.concat(enemyIDs, ",")
-    local payload = string.format("%s|%s|%s|%s|%d|%d|%s", PREFIX, mapCode, sideCode, slotsStr, enemyStealth, enemyKnocks, enemyStr)
-    return payload, #allies, usedScoreboard
+    local payload = string.format(
+        "%s|%s|%s|%s|%d|%d|%s",
+        PREFIX, mapCode, sideCode, slotsStr, enemyStealth, enemyKnocks, enemyStr
+    )
+    local srcLabel
+    if usedBoardAllies and usedInspectAllies then
+        srcLabel = "scoreboard+inspect"
+    elseif usedBoardAllies then
+        srcLabel = "scoreboard"
+    else
+        srcLabel = "inspect"
+    end
+    return payload, #allies, srcLabel, nil
 end
 
 -- Compact draggable copy frame
@@ -278,18 +396,21 @@ closeBtn:SetScript("OnClick", function() frame:Hide() end)
 local lastPayload = ""
 
 local function refreshUI(forceMap, focusBox)
-    local payload, count, fromBoard = buildExportString(forceMap)
+    local payload, count, src, errReason = buildExportString(forceMap)
     local hadFocus = editBox:HasFocus()
     if not payload then
         lastPayload = ""
         editBox:SetText("")
         editBox:ClearFocus()
-        statusText:SetText("Not a Blitz map")
+        if errReason == "faction_not_ready" then
+            statusText:SetText("Faction not ready, press Refresh")
+        else
+            statusText:SetText("Not a Blitz map")
+        end
         return
     end
     lastPayload = payload
     editBox:SetText(payload)
-    local src = fromBoard and "scoreboard" or "inspect"
     statusText:SetText(string.format("%d/8 specs (%s) - press Ctrl+C to send to Blitz Caller", count, src))
     if focusBox then
         editBox:SetFocus()
@@ -378,6 +499,7 @@ end)
 ev:SetScript("OnEvent", function(_, event, arg1)
     if event == "PLAYER_ENTERING_WORLD" then
         wipe(inspectSpecByGUID)
+        lastRosterScoreReqAt = -2
         local mapCode = detectMap()
         local isPvP = select(2, GetInstanceInfo()) == "pvp"
         if isPvP and mapCode and not isMatchEngaged() then
@@ -386,6 +508,7 @@ ev:SetScript("OnEvent", function(_, event, arg1)
             C_Timer.After(1.5, function()
                 if select(2, GetInstanceInfo()) == "pvp" and detectMap() and not isMatchEngaged() then
                     if RequestBattlefieldScoreData then RequestBattlefieldScoreData() end
+                    queueRaidInspects()
                     frame:Show()
                     refreshUI(nil, true)
                 end
@@ -405,6 +528,13 @@ ev:SetScript("OnEvent", function(_, event, arg1)
     elseif event == "GROUP_ROSTER_UPDATE" then
         if select(2, GetInstanceInfo()) == "pvp" and detectMap() then
             queueRaidInspects()
+            if frame:IsShown() and not isMatchEngaged() and RequestBattlefieldScoreData then
+                local now = GetTime and GetTime() or 0
+                if now - lastRosterScoreReqAt >= 2.0 then
+                    lastRosterScoreReqAt = now
+                    RequestBattlefieldScoreData()
+                end
+            end
         end
     elseif event == "INSPECT_READY" then
         if arg1 and not isSecret(arg1) then
