@@ -14,7 +14,6 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use eframe::egui;
 use serde::Deserialize;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use url::{Host, Url};
@@ -295,20 +294,63 @@ pub fn resolve_redirect_url(current: &Url, location: &str) -> Result<Url, String
     validate_https_url(next.as_str())
 }
 
-/// Pure helper that walks a sequence of redirect hops to verify hop-limit and allowlist enforcement.
-#[allow(dead_code)]
-pub fn validate_redirect_chain(start: &str, locations: &[&str]) -> Result<Url, String> {
-    let mut current = validate_https_url(start)?;
-    for (idx, loc) in locations.iter().enumerate() {
-        if idx >= MAX_REDIRECT_HOPS {
-            return Err("too many redirects".to_string());
-        }
-        current = resolve_redirect_url(&current, loc)?;
-    }
-    Ok(current)
+// ------------------------------------------------------------ HTTP transport
+
+struct HttpResponse {
+    status: u16,
+    location: Option<String>,
+    content_length: Option<u64>,
+    body: Box<dyn Read>,
 }
 
-// ------------------------------------------------------------ HTTP transport
+trait HttpTransport {
+    fn get(
+        &self,
+        url: &Url,
+        user_agent: &str,
+        accept: Option<&str>,
+        timeout: Duration,
+    ) -> Result<HttpResponse, String>;
+}
+
+impl HttpTransport for ureq::Agent {
+    fn get(
+        &self,
+        url: &Url,
+        user_agent: &str,
+        accept: Option<&str>,
+        timeout: Duration,
+    ) -> Result<HttpResponse, String> {
+        let mut req = self.get(url.as_str()).header("User-Agent", user_agent);
+        if let Some(accept_val) = accept {
+            req = req.header("Accept", accept_val);
+        }
+        let resp = req
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
+            .call()
+            .map_err(|e| e.to_string())?;
+        let status = resp.status().as_u16();
+        let location = resp
+            .headers()
+            .get("location")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let content_length = resp
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok());
+        let body: Box<dyn Read> = Box::new(resp.into_body().into_reader());
+        Ok(HttpResponse {
+            status,
+            location,
+            content_length,
+            body,
+        })
+    }
+}
 
 fn build_http_agent() -> ureq::Agent {
     // Intentionally use pure-Rust `ring` rather than `aws-lc-rs` so macOS Universal builds stay
@@ -349,11 +391,11 @@ fn is_retryable_read_timeout(err: &io::Error) -> bool {
     )
 }
 
-fn fetch_with_manual_redirects(
-    agent: &ureq::Agent,
+fn fetch_with_manual_redirects<T: HttpTransport>(
+    transport: &T,
     initial_url: &str,
     deadline: Instant,
-) -> Result<ureq::http::Response<ureq::Body>, String> {
+) -> Result<HttpResponse, String> {
     let mut current = validate_https_url(initial_url)?;
     let user_agent = format!("Nem-Blitz-Caller/{CURRENT_VERSION}");
 
@@ -362,33 +404,24 @@ fn fetch_with_manual_redirects(
         if remaining.is_zero() {
             return Err("request timed out".to_string());
         }
-        let mut req = agent.get(current.as_str()).header("User-Agent", &user_agent);
-        if current.host_str() == Some("api.github.com") {
-            req = req.header("Accept", "application/vnd.github+json");
-        }
-        let resp = req
-            .config()
-            .timeout_global(Some(remaining))
-            .build()
-            .call()
-            .map_err(|e| e.to_string())?;
-        let status = resp.status().as_u16();
-        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+        let accept = (current.host_str() == Some("api.github.com"))
+            .then_some("application/vnd.github+json");
+        let resp = transport.get(&current, &user_agent, accept, remaining)?;
+        if matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
             if hop == MAX_REDIRECT_HOPS {
                 return Err("too many redirects".to_string());
             }
             let loc = resp
-                .headers()
-                .get("location")
-                .and_then(|v| v.to_str().ok())
+                .location
+                .as_deref()
                 .ok_or_else(|| "redirect missing Location header".to_string())?;
             current = resolve_redirect_url(&current, loc)?;
             continue;
         }
-        if status == 200 {
+        if resp.status == 200 {
             return Ok(resp);
         }
-        return Err(format!("unexpected HTTP status {status}"));
+        return Err(format!("unexpected HTTP status {}", resp.status));
     }
 
     Err("too many redirects".to_string())
@@ -429,22 +462,28 @@ fn read_bounded_from_reader<R: Read>(
 }
 
 fn read_bounded_bytes(
-    mut resp: ureq::http::Response<ureq::Body>,
+    mut resp: HttpResponse,
     max_bytes: u64,
     deadline: Instant,
 ) -> Result<Vec<u8>, String> {
-    if let Some(len) = resp
-        .headers()
-        .get("content-length")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse::<u64>().ok())
+    if let Some(len) = resp.content_length
         && len > max_bytes
     {
         return Err("response exceeds size cap".to_string());
     }
 
-    let mut reader = resp.body_mut().as_reader();
-    read_bounded_from_reader(&mut reader, max_bytes, deadline)
+    read_bounded_from_reader(&mut resp.body, max_bytes, deadline)
+}
+
+fn fetch_and_evaluate<T: HttpTransport>(
+    transport: &T,
+    initial_url: &str,
+    current: &BuildVersion,
+    deadline: Instant,
+) -> Result<Option<ReleaseInfo>, String> {
+    let resp = fetch_with_manual_redirects(transport, initial_url, deadline)?;
+    let body = read_bounded_bytes(resp, MAX_METADATA_BYTES, deadline)?;
+    evaluate_release_json_for_build(&body, current)
 }
 
 // ------------------------------------------------------------ Browser launch
@@ -587,8 +626,11 @@ impl UpdaterController {
         self.drawer_open = false;
     }
 
-    pub fn start_check(&mut self, manual: bool, ctx: egui::Context) {
-        self.start_check_with(manual, ctx, run_release_check, |f| {
+    pub fn start_check<W>(&mut self, manual: bool, on_wake: W)
+    where
+        W: FnOnce() + Send + 'static,
+    {
+        self.start_check_with(manual, on_wake, run_release_check, |f| {
             std::thread::Builder::new()
                 .name("nbc-updater".to_string())
                 .spawn(f)
@@ -596,9 +638,10 @@ impl UpdaterController {
         });
     }
 
-    fn start_check_with<W, S>(&mut self, manual: bool, ctx: egui::Context, work: W, spawn: S)
+    fn start_check_with<W, F, S>(&mut self, manual: bool, on_wake: W, work: F, spawn: S)
     where
-        W: FnOnce() -> Result<Option<ReleaseInfo>, ()> + Send + 'static,
+        W: FnOnce() + Send + 'static,
+        F: FnOnce() -> Result<Option<ReleaseInfo>, ()> + Send + 'static,
         S: FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<()>,
     {
         if matches!(self.state, UpdaterState::Checking { .. }) {
@@ -612,17 +655,19 @@ impl UpdaterController {
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
 
-        struct RepaintOnDrop(egui::Context);
-        impl Drop for RepaintOnDrop {
+        struct WakeOnDrop<C: FnOnce()>(Option<C>);
+        impl<C: FnOnce()> Drop for WakeOnDrop<C> {
             fn drop(&mut self) {
-                self.0.request_repaint();
+                if let Some(cb) = self.0.take() {
+                    cb();
+                }
             }
         }
 
         let job: Box<dyn FnOnce() + Send> = Box::new(move || {
-            // Drop order is reverse of declaration: `tx` drops before `_repaint_guard`,
+            // Drop order is reverse of declaration: `tx` drops before `_wake_guard`,
             // so even on a worker panic unwind the UI wakes immediately to see Disconnected.
-            let _repaint_guard = RepaintOnDrop(ctx);
+            let _wake_guard = WakeOnDrop(Some(on_wake));
             let tx = tx;
             let result = work();
             let _ = tx.send(WorkerEvent::CheckDone { manual, result });
@@ -708,9 +753,7 @@ fn run_release_check() -> Result<Option<ReleaseInfo>, ()> {
     let current = BuildVersion::parse(CURRENT_VERSION).ok_or(())?;
     let agent = build_http_agent();
     let deadline = Instant::now() + METADATA_TIMEOUT;
-    let resp = fetch_with_manual_redirects(&agent, GITHUB_LATEST_RELEASE_API, deadline).map_err(|_| ())?;
-    let body = read_bounded_bytes(resp, MAX_METADATA_BYTES, deadline).map_err(|_| ())?;
-    evaluate_release_json_for_build(&body, &current).map_err(|_| ())
+    fetch_and_evaluate(&agent, GITHUB_LATEST_RELEASE_API, &current, deadline).map_err(|_| ())
 }
 
 // ---------------------------------------------------------------- unit tests
@@ -825,8 +868,86 @@ mod tests {
         );
     }
 
+    struct RecordedRequest {
+        url: String,
+        user_agent: String,
+        accept: Option<String>,
+    }
+
+    struct StubReply {
+        status: u16,
+        location: Option<String>,
+        content_length: Option<u64>,
+        body: Vec<u8>,
+    }
+
+    impl StubReply {
+        fn redirect(status: u16, location: Option<&str>) -> Self {
+            Self {
+                status,
+                location: location.map(str::to_string),
+                content_length: None,
+                body: Vec::new(),
+            }
+        }
+
+        fn ok_json(body: &[u8]) -> Self {
+            Self {
+                status: 200,
+                location: None,
+                content_length: Some(body.len() as u64),
+                body: body.to_vec(),
+            }
+        }
+    }
+
+    struct StubTransport {
+        replies: std::cell::RefCell<std::collections::VecDeque<StubReply>>,
+        requests: std::cell::RefCell<Vec<RecordedRequest>>,
+    }
+
+    impl StubTransport {
+        fn new(replies: Vec<StubReply>) -> Self {
+            Self {
+                replies: std::cell::RefCell::new(replies.into()),
+                requests: std::cell::RefCell::new(Vec::new()),
+            }
+        }
+
+        fn recorded(&self) -> std::cell::Ref<'_, Vec<RecordedRequest>> {
+            self.requests.borrow()
+        }
+    }
+
+    impl HttpTransport for StubTransport {
+        fn get(
+            &self,
+            url: &Url,
+            user_agent: &str,
+            accept: Option<&str>,
+            _timeout: Duration,
+        ) -> Result<HttpResponse, String> {
+            self.requests.borrow_mut().push(RecordedRequest {
+                url: url.to_string(),
+                user_agent: user_agent.to_string(),
+                accept: accept.map(str::to_string),
+            });
+            let reply = self
+                .replies
+                .borrow_mut()
+                .pop_front()
+                .ok_or_else(|| "unexpected extra HTTP request".to_string())?;
+            Ok(HttpResponse {
+                status: reply.status,
+                location: reply.location,
+                content_length: reply.content_length,
+                body: Box::new(io::Cursor::new(reply.body)),
+            })
+        }
+    }
+
     #[test]
-    fn url_validation_and_redirect_allowlist() {
+    fn url_validation_and_real_redirect_loop_enforce_security_and_headers() {
         assert!(validate_https_url(GITHUB_LATEST_RELEASE_API).is_ok());
         assert!(validate_https_url(GITHUB_RELEASES_URL).is_ok());
 
@@ -844,23 +965,106 @@ mod tests {
             assert!(validate_https_url(bad).is_err(), "expected reject for {bad:?}");
         }
 
-        // Redirect chain within allowlist & hop cap succeeds.
-        assert!(
-            validate_redirect_chain(
-                GITHUB_LATEST_RELEASE_API,
-                &["https://github.com/Nemreaper/Nem-Blitz-Caller/releases/latest"]
-            )
-            .is_ok()
-        );
+        let current = BuildVersion::parse("0.8.0").unwrap();
+        let release_json = br#"{
+            "tag_name": "v0.9.5",
+            "draft": false,
+            "prerelease": false,
+            "html_url": "https://github.com/Nemreaper/Nem-Blitz-Caller/releases/tag/v0.9.5",
+            "body": "- Real redirect loop test"
+        }"#;
+        let deadline = Instant::now() + Duration::from_secs(5);
 
-        // Redirect to disallowed host fails.
-        assert!(
-            validate_redirect_chain(GITHUB_LATEST_RELEASE_API, &["https://evil.example/payload"]).is_err()
+        // 1. Multi-hop 301/302/307/308 redirects across api.github.com -> github.com strip Accept off api.github.com.
+        let transport = StubTransport::new(vec![
+            StubReply::redirect(301, Some("/repos/Nemreaper/Nem-Blitz-Caller/releases/latest?v=1")),
+            StubReply::redirect(302, Some("https://github.com/Nemreaper/Nem-Blitz-Caller/releases/latest")),
+            StubReply::redirect(307, Some("/Nemreaper/Nem-Blitz-Caller/releases/tag/v0.9.5")),
+            StubReply::redirect(308, Some("https://api.github.com/repos/Nemreaper/Nem-Blitz-Caller/releases/latest")),
+            StubReply::ok_json(release_json),
+        ]);
+        let info = fetch_and_evaluate(&transport, GITHUB_LATEST_RELEASE_API, &current, deadline)
+            .expect("valid redirect chain should succeed")
+            .expect("v0.9.5 should be newer than 0.8.0");
+        assert_eq!(info.version, "0.9.5");
+        let reqs = transport.recorded();
+        assert_eq!(reqs.len(), 5);
+        assert_eq!(reqs[0].url, GITHUB_LATEST_RELEASE_API);
+        assert_eq!(
+            reqs[1].url,
+            "https://api.github.com/repos/Nemreaper/Nem-Blitz-Caller/releases/latest?v=1"
         );
+        assert_eq!(reqs[2].url, GITHUB_RELEASES_URL);
+        assert_eq!(
+            reqs[3].url,
+            "https://github.com/Nemreaper/Nem-Blitz-Caller/releases/tag/v0.9.5"
+        );
+        assert_eq!(reqs[4].url, GITHUB_LATEST_RELEASE_API);
+        assert!(reqs[0].user_agent.starts_with("Nem-Blitz-Caller/"));
+        assert_eq!(reqs[0].accept.as_deref(), Some("application/vnd.github+json"));
+        assert_eq!(reqs[1].accept.as_deref(), Some("application/vnd.github+json"));
+        assert_eq!(reqs[2].accept, None, "Accept header must be stripped on github.com hop");
+        assert_eq!(reqs[3].accept, None, "Accept header must stay stripped on relative github.com hop");
+        assert_eq!(reqs[4].accept.as_deref(), Some("application/vnd.github+json"));
 
-        // Exceeding MAX_REDIRECT_HOPS fails.
-        let six_hops = [GITHUB_RELEASES_URL; 6];
-        assert!(validate_redirect_chain(GITHUB_LATEST_RELEASE_API, &six_hops).is_err());
+        // 2. Missing Location header on redirect fails immediately.
+        let missing_loc = StubTransport::new(vec![StubReply::redirect(302, None)]);
+        let err = fetch_and_evaluate(&missing_loc, GITHUB_LATEST_RELEASE_API, &current, deadline)
+            .unwrap_err();
+        assert!(err.contains("missing Location"), "unexpected err: {err}");
+
+        // 3. Redirect to disallowed evil host fails before making a second request.
+        let evil_hop = StubTransport::new(vec![StubReply::redirect(
+            302,
+            Some("https://evil.example/payload.json"),
+        )]);
+        let err = fetch_and_evaluate(&evil_hop, GITHUB_LATEST_RELEASE_API, &current, deadline)
+            .unwrap_err();
+        assert!(err.contains("disallowed host"), "unexpected err: {err}");
+        assert_eq!(evil_hop.recorded().len(), 1, "must never issue request to evil host");
+
+        // 4. Exceeding MAX_REDIRECT_HOPS fails cleanly.
+        let too_many = StubTransport::new(
+            (0..=MAX_REDIRECT_HOPS)
+                .map(|_| StubReply::redirect(301, Some(GITHUB_RELEASES_URL)))
+                .collect(),
+        );
+        let err = fetch_and_evaluate(&too_many, GITHUB_LATEST_RELEASE_API, &current, deadline)
+            .unwrap_err();
+        assert!(err.contains("too many redirects"), "unexpected err: {err}");
+
+        // 5. HTTP 403 rate limit fails cleanly without parsing body.
+        let rate_limited = StubTransport::new(vec![StubReply {
+            status: 403,
+            location: None,
+            content_length: Some(25),
+            body: b"API rate limit exceeded!!".to_vec(),
+        }]);
+        let err = fetch_and_evaluate(&rate_limited, GITHUB_LATEST_RELEASE_API, &current, deadline)
+            .unwrap_err();
+        assert!(err.contains("403"), "unexpected rate-limit err: {err}");
+
+        // 6. Oversized Content-Length header rejected before reading body.
+        let big_cl = StubTransport::new(vec![StubReply {
+            status: 200,
+            location: None,
+            content_length: Some(MAX_METADATA_BYTES + 1),
+            body: b"{}".to_vec(),
+        }]);
+        let err = fetch_and_evaluate(&big_cl, GITHUB_LATEST_RELEASE_API, &current, deadline)
+            .unwrap_err();
+        assert!(err.contains("size cap"), "expected size cap err for Content-Length, got: {err}");
+
+        // 7. Oversized streaming body without Content-Length rejected by bounded reader.
+        let big_stream = StubTransport::new(vec![StubReply {
+            status: 200,
+            location: None,
+            content_length: None,
+            body: vec![b' '; (MAX_METADATA_BYTES as usize) + 1],
+        }]);
+        let err = fetch_and_evaluate(&big_stream, GITHUB_LATEST_RELEASE_API, &current, deadline)
+            .unwrap_err();
+        assert!(err.contains("size cap"), "expected size cap err for stream, got: {err}");
     }
 
     #[test]
@@ -1055,13 +1259,13 @@ mod tests {
 
     #[test]
     fn start_check_maps_thread_spawn_errors_cleanly_and_recovers_from_worker_panic() {
-        let ctx = egui::Context::default();
+        use std::sync::atomic::{AtomicBool, Ordering};
 
         // Manual check spawn error -> Error state with drawer open, not stuck in Checking.
         let mut ctrl = UpdaterController::new();
         ctrl.start_check_with(
             true,
-            ctx.clone(),
+            || {},
             || Ok(None),
             |_job| Err(io::Error::new(io::ErrorKind::WouldBlock, "os thread limit")),
         );
@@ -1073,7 +1277,7 @@ mod tests {
         let mut bg = UpdaterController::new();
         bg.start_check_with(
             false,
-            ctx.clone(),
+            || {},
             || Ok(None),
             |_job| Err(io::Error::new(io::ErrorKind::WouldBlock, "os thread limit")),
         );
@@ -1081,12 +1285,14 @@ mod tests {
         assert_eq!(bg.state(), &UpdaterState::Idle);
         assert!(!bg.drawer_open());
 
-        // Real worker thread panic unwinds cleanly (requires panic = "unwind") and poll() recovers.
+        // Real worker thread panic unwinds cleanly (requires panic = "unwind"), fires wake callback, and poll() recovers.
         let mut panic_ctrl = UpdaterController::new();
         let (done_tx, done_rx) = mpsc::channel();
+        let woke = Arc::new(AtomicBool::new(false));
+        let woke_t = Arc::clone(&woke);
         panic_ctrl.start_check_with(
             true,
-            ctx,
+            move || woke_t.store(true, Ordering::Release),
             move || -> Result<Option<ReleaseInfo>, ()> {
                 struct Signal(mpsc::Sender<()>);
                 impl Drop for Signal {
@@ -1097,16 +1303,23 @@ mod tests {
                 let _sig = Signal(done_tx);
                 panic!("simulated updater worker panic");
             },
-            |job| std::thread::Builder::new().name("nbc-updater-panic-test".to_string()).spawn(job).map(|_| ()),
+            |job| {
+                std::thread::Builder::new()
+                    .name("nbc-updater-panic-test".to_string())
+                    .spawn(job)
+                    .map(|_| ())
+            },
         );
-        done_rx.recv_timeout(Duration::from_secs(2)).expect("panicking worker should unwind");
-        // Wait briefly for `tx` to finish dropping on the unwinding thread.
+        done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("panicking worker should unwind");
         let deadline = Instant::now() + Duration::from_secs(2);
-        while panic_ctrl.is_busy() && Instant::now() < deadline {
+        while (panic_ctrl.is_busy() || !woke.load(Ordering::Acquire)) && Instant::now() < deadline {
             panic_ctrl.poll();
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(!panic_ctrl.is_busy(), "controller must recover from panicking worker");
+        assert!(woke.load(Ordering::Acquire), "wake callback must fire even on worker panic unwind");
         assert!(matches!(panic_ctrl.state(), UpdaterState::Error { .. }));
         assert!(panic_ctrl.drawer_open());
 

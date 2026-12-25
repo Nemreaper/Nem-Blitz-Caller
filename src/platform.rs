@@ -67,148 +67,6 @@ pub fn prefs_path() -> Option<PathBuf> {
     app_data_dir().map(|dir| dir.join(PREFS_FILE_NAME))
 }
 
-/// Standard Windows World of Warcraft install roots.
-#[allow(dead_code)]
-pub fn wow_install_candidates_windows() -> Vec<PathBuf> {
-    vec![
-        PathBuf::from(r"C:\Program Files (x86)\World of Warcraft"),
-        PathBuf::from(r"C:\Program Files\World of Warcraft"),
-        PathBuf::from(r"C:\Blizzard\World of Warcraft"),
-        PathBuf::from(r"D:\World of Warcraft"),
-        PathBuf::from(r"D:\Program Files (x86)\World of Warcraft"),
-        PathBuf::from(r"D:\Blizzard\World of Warcraft"),
-        PathBuf::from(r"D:\Games\World of Warcraft"),
-        PathBuf::from(r"E:\World of Warcraft"),
-        PathBuf::from(r"E:\Blizzard\World of Warcraft"),
-        PathBuf::from(r"E:\Games\World of Warcraft"),
-        PathBuf::from(r"F:\World of Warcraft"),
-        PathBuf::from(r"F:\Blizzard\World of Warcraft"),
-    ]
-}
-
-/// Standard macOS World of Warcraft install roots (`/Applications` and `~/Applications`).
-#[allow(dead_code)]
-pub fn wow_install_candidates_macos(home: Option<&OsStr>) -> Vec<PathBuf> {
-    let mut paths = vec![PathBuf::from("/Applications/World of Warcraft")];
-    if let Some(home) = non_empty_os(home) {
-        paths.push(PathBuf::from(home).join("Applications").join("World of Warcraft"));
-    }
-    paths
-}
-
-/// Standard World of Warcraft install roots for the active OS.
-#[allow(dead_code)]
-pub fn wow_install_candidates() -> Vec<PathBuf> {
-    #[cfg(windows)]
-    {
-        wow_install_candidates_windows()
-    }
-    #[cfg(target_os = "macos")]
-    {
-        wow_install_candidates_macos(std::env::var_os("HOME").as_deref())
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        Vec::new()
-    }
-}
-
-/// Retail AddOns directory for a given World of Warcraft install root.
-#[allow(dead_code)]
-pub fn wow_retail_addons_dir(wow_root: &Path) -> PathBuf {
-    wow_root.join("_retail_").join("Interface").join("AddOns")
-}
-
-/// Returns true if a directory name looks like a WoW client flavor folder (`_retail_`, `_ptr_`, etc.).
-fn is_wow_flavor_name(name: &str) -> bool {
-    name.len() >= 3 && name.starts_with('_') && name.ends_with('_')
-}
-
-/// Normalizes any folder picked by the user into a WoW `Interface/AddOns` directory.
-///
-/// Accepts:
-/// - `<wow>` (WoW install root -> `<wow>/_retail_/Interface/AddOns`)
-/// - `<wow>/_retail_` or any `_<flavor>_` folder (or a folder containing `Interface`)
-/// - `<wow>/_retail_/Interface`
-/// - `<wow>/_retail_/Interface/AddOns`
-/// - `<wow>/_retail_/Interface/AddOns/NemBlitzBridge`
-pub fn normalize_addons_choice(path: &Path) -> PathBuf {
-    let last = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-    if last.eq_ignore_ascii_case("NemBlitzBridge")
-        && let Some(parent) = path.parent()
-        && parent
-            .file_name()
-            .and_then(|s| s.to_str())
-            .is_some_and(|n| n.eq_ignore_ascii_case("AddOns"))
-    {
-        return parent.to_path_buf();
-    }
-    if last.eq_ignore_ascii_case("AddOns") {
-        return path.to_path_buf();
-    }
-    if last.eq_ignore_ascii_case("Interface") {
-        return path.join("AddOns");
-    }
-    if is_wow_flavor_name(last) || path.join("Interface").is_dir() {
-        return path.join("Interface").join("AddOns");
-    }
-    wow_retail_addons_dir(path)
-}
-
-/// Validates that `addons_dir` points to a real WoW `Interface/AddOns` target:
-/// - path must end with `Interface/AddOns` (case-insensitive), AND
-/// - the parent of `Interface` (the WoW flavor directory, e.g. `_retail_`) must already exist,
-///   and either have a WoW flavor name (`_retail_`, `_ptr_`, etc.) or already contain `Interface`.
-pub fn is_valid_wow_addons_dir(addons_dir: &Path) -> bool {
-    let is_addons = addons_dir
-        .file_name()
-        .and_then(|s| s.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case("AddOns"));
-    if !is_addons {
-        return false;
-    }
-    let Some(interface_dir) = addons_dir.parent() else {
-        return false;
-    };
-    let is_interface = interface_dir
-        .file_name()
-        .and_then(|s| s.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case("Interface"));
-    if !is_interface {
-        return false;
-    }
-    let Some(flavor_dir) = interface_dir.parent() else {
-        return false;
-    };
-    if !flavor_dir.is_dir() {
-        return false;
-    }
-    let has_flavor_name = flavor_dir
-        .file_name()
-        .and_then(|s| s.to_str())
-        .is_some_and(is_wow_flavor_name);
-    has_flavor_name || interface_dir.is_dir()
-}
-
-/// Resolves startup `(active_custom_addons_dir, detected_addons_dir)`.
-/// Keeps `saved` and skips probing fixed drive paths when `saved` already passes validation;
-/// otherwise falls back to `detect()` for the active session without requiring callers to erase
-/// a temporarily unavailable saved path (e.g. an unplugged drive).
-pub fn resolve_startup_addons_dirs<F>(
-    saved: Option<PathBuf>,
-    detect: F,
-) -> (Option<PathBuf>, Option<PathBuf>)
-where
-    F: FnOnce() -> Option<PathBuf>,
-{
-    if let Some(dir) = saved
-        && is_valid_wow_addons_dir(&dir)
-    {
-        return (Some(dir), None);
-    }
-    (None, detect())
-}
-
 #[cfg(windows)]
 fn replace_file_atomic(tmp: &Path, dest: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
@@ -314,6 +172,9 @@ pub fn clipboard_sequence_number() -> Option<u64> {
 
 /// Returns the OS clipboard change counter when supported (`GetClipboardSequenceNumber` on Windows,
 /// `NSPasteboard.changeCount` on macOS), or `None` when unavailable.
+///
+/// Wraps Objective-C messaging in an explicit autorelease pool so calling from the background
+/// clipboard watcher thread never leaks autoreleased objects or requires the main RunLoop.
 #[cfg(target_os = "macos")]
 pub fn clipboard_sequence_number() -> Option<u64> {
     use std::ffi::{c_char, c_void};
@@ -324,9 +185,21 @@ pub fn clipboard_sequence_number() -> Option<u64> {
         fn objc_getClass(name: *const c_char) -> *mut c_void;
         fn sel_registerName(name: *const c_char) -> *mut c_void;
         fn objc_msgSend();
+        fn objc_autoreleasePoolPush() -> *mut c_void;
+        fn objc_autoreleasePoolPop(pool: *mut c_void);
+    }
+
+    struct AutoreleasePool(*mut c_void);
+    impl Drop for AutoreleasePool {
+        fn drop(&mut self) {
+            unsafe {
+                objc_autoreleasePoolPop(self.0);
+            }
+        }
     }
 
     unsafe {
+        let _pool = AutoreleasePool(objc_autoreleasePoolPush());
         let cls = objc_getClass(c"NSPasteboard".as_ptr());
         if cls.is_null() {
             return None;
@@ -350,42 +223,6 @@ pub fn clipboard_sequence_number() -> Option<u64> {
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn clipboard_sequence_number() -> Option<u64> {
     None
-}
-
-/// Resolves the first existing Retail `Interface/AddOns` directory from a list of WoW install roots.
-/// Prefers an existing `AddOns` folder; falls back to an existing `_retail_` folder whose `AddOns`
-/// directory can be created on install.
-pub fn detect_wow_retail_addons_dir_from(candidates: &[PathBuf]) -> Option<PathBuf> {
-    for root in candidates {
-        let addons = wow_retail_addons_dir(root);
-        if addons.is_dir() {
-            return Some(addons);
-        }
-    }
-    for root in candidates {
-        if root.join("_retail_").is_dir() {
-            return Some(wow_retail_addons_dir(root));
-        }
-    }
-    None
-}
-
-/// Auto-detects the Retail `Interface/AddOns` directory on the active OS.
-pub fn detect_wow_retail_addons_dir() -> Option<PathBuf> {
-    let candidates = wow_install_candidates();
-    detect_wow_retail_addons_dir_from(&candidates)
-}
-
-/// Retail WTF directory (SavedVariables) for a given World of Warcraft install root.
-#[allow(dead_code)]
-pub fn wow_retail_wtf_dir(wow_root: &Path) -> PathBuf {
-    wow_root.join("_retail_").join("WTF")
-}
-
-/// Retail Logs directory for a given World of Warcraft install root.
-#[allow(dead_code)]
-pub fn wow_retail_logs_dir(wow_root: &Path) -> PathBuf {
-    wow_root.join("_retail_").join("Logs")
 }
 
 /// Ordered `(regular, bold)` system font candidates for Windows.
@@ -471,202 +308,6 @@ mod tests {
             PathBuf::from("/home/player").join(".config").join("NemBlitzCaller")
         );
         assert_eq!(app_data_dir_unix(None, None), None);
-    }
-
-    #[test]
-    fn macos_wow_candidates_include_system_and_user_applications() {
-        let candidates = wow_install_candidates_macos(Some(OsStr::new("/Users/player")));
-        assert_eq!(
-            candidates,
-            vec![
-                PathBuf::from("/Applications/World of Warcraft"),
-                PathBuf::from("/Users/player").join("Applications").join("World of Warcraft"),
-            ]
-        );
-        assert_eq!(
-            wow_retail_wtf_dir(&candidates[0]),
-            PathBuf::from("/Applications/World of Warcraft").join("_retail_").join("WTF")
-        );
-        assert_eq!(
-            wow_retail_addons_dir(&candidates[1]),
-            PathBuf::from("/Users/player")
-                .join("Applications")
-                .join("World of Warcraft")
-                .join("_retail_")
-                .join("Interface")
-                .join("AddOns")
-        );
-        assert_eq!(
-            wow_retail_logs_dir(&candidates[0]),
-            PathBuf::from("/Applications/World of Warcraft").join("_retail_").join("Logs")
-        );
-
-        assert_eq!(
-            wow_install_candidates_macos(None),
-            vec![PathBuf::from("/Applications/World of Warcraft")]
-        );
-    }
-
-    #[test]
-    fn windows_wow_candidates_include_standard_paths() {
-        let candidates = wow_install_candidates_windows();
-        assert!(candidates.contains(&PathBuf::from(r"C:\Program Files (x86)\World of Warcraft")));
-        assert!(candidates.contains(&PathBuf::from(r"C:\Program Files\World of Warcraft")));
-        assert!(candidates.contains(&PathBuf::from(r"D:\Blizzard\World of Warcraft")));
-    }
-
-    #[test]
-    fn normalize_addons_choice_handles_all_wow_folder_levels() {
-        let expected_win = PathBuf::from(r"D:\Blizzard\World of Warcraft")
-            .join("_retail_")
-            .join("Interface")
-            .join("AddOns");
-        assert_eq!(
-            normalize_addons_choice(Path::new(r"D:\Blizzard\World of Warcraft")),
-            expected_win
-        );
-        assert_eq!(
-            normalize_addons_choice(&PathBuf::from(r"D:\Blizzard\World of Warcraft").join("_retail_")),
-            expected_win
-        );
-        assert_eq!(
-            normalize_addons_choice(
-                &PathBuf::from(r"D:\Blizzard\World of Warcraft").join("_retail_").join("Interface")
-            ),
-            expected_win
-        );
-        assert_eq!(normalize_addons_choice(&expected_win), expected_win);
-        assert_eq!(
-            normalize_addons_choice(&expected_win.join("NemBlitzBridge")),
-            expected_win
-        );
-
-        let expected_ptr = PathBuf::from("/Applications/World of Warcraft")
-            .join("_ptr_")
-            .join("Interface")
-            .join("AddOns");
-        assert_eq!(
-            normalize_addons_choice(&PathBuf::from("/Applications/World of Warcraft").join("_ptr_")),
-            expected_ptr
-        );
-
-        let expected_mac = PathBuf::from("/Applications/World of Warcraft")
-            .join("_retail_")
-            .join("Interface")
-            .join("AddOns");
-        assert_eq!(
-            normalize_addons_choice(Path::new("/Applications/World of Warcraft")),
-            expected_mac
-        );
-        assert_eq!(
-            normalize_addons_choice(&expected_mac.join("nemblitzbridge")),
-            expected_mac
-        );
-    }
-
-    #[test]
-    fn detect_wow_retail_addons_dir_prefers_existing_addons_over_bare_retail() {
-        let base = std::env::temp_dir().join(format!(
-            "nbc_platform_detect_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let root_a = base.join("WoW_A");
-        let root_b = base.join("WoW_B");
-        std::fs::create_dir_all(root_a.join("_retail_")).unwrap();
-        let b_addons = wow_retail_addons_dir(&root_b);
-        std::fs::create_dir_all(&b_addons).unwrap();
-
-        let detected = detect_wow_retail_addons_dir_from(&[root_a.clone(), root_b.clone()]);
-        assert_eq!(detected, Some(b_addons));
-
-        // If only bare `_retail_` exists, still resolves its AddOns path.
-        let detected_bare = detect_wow_retail_addons_dir_from(std::slice::from_ref(&root_a));
-        assert_eq!(detected_bare, Some(wow_retail_addons_dir(&root_a)));
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn is_valid_wow_addons_dir_requires_existing_flavor_folder() {
-        let base = std::env::temp_dir().join(format!(
-            "nbc_platform_valid_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&base).unwrap();
-
-        // Empty non-WoW directory and its normalized path must both fail.
-        assert!(!is_valid_wow_addons_dir(&base));
-        assert!(!is_valid_wow_addons_dir(&normalize_addons_choice(&base)));
-
-        // Existing `_retail_` folder passes even before `Interface/AddOns` is created.
-        let wow_root = base.join("WoW");
-        std::fs::create_dir_all(wow_root.join("_retail_")).unwrap();
-        assert!(is_valid_wow_addons_dir(&wow_retail_addons_dir(&wow_root)));
-
-        // Existing `_ptr_` folder also passes.
-        std::fs::create_dir_all(wow_root.join("_ptr_")).unwrap();
-        assert!(is_valid_wow_addons_dir(
-            &wow_root.join("_ptr_").join("Interface").join("AddOns")
-        ));
-
-        // Legacy/custom folder with an existing `Interface` dir passes.
-        let custom_root = base.join("CustomWoW");
-        std::fs::create_dir_all(custom_root.join("Interface")).unwrap();
-        assert!(is_valid_wow_addons_dir(
-            &custom_root.join("Interface").join("AddOns")
-        ));
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn resolve_startup_addons_dirs_skips_probe_when_saved_valid_and_falls_back_when_stale() {
-        let base = std::env::temp_dir().join(format!(
-            "nbc_platform_startup_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let valid_root = base.join("ValidWoW");
-        std::fs::create_dir_all(valid_root.join("_retail_")).unwrap();
-        let valid_addons = wow_retail_addons_dir(&valid_root);
-
-        let detected_root = base.join("DetectedWoW");
-        std::fs::create_dir_all(detected_root.join("_retail_")).unwrap();
-        let detected_addons = wow_retail_addons_dir(&detected_root);
-
-        // Valid saved path skips auto-detection probe (B16).
-        let mut probed = false;
-        let (custom, detected) = resolve_startup_addons_dirs(Some(valid_addons.clone()), || {
-            probed = true;
-            Some(detected_addons.clone())
-        });
-        assert!(!probed, "valid saved path must skip drive probing");
-        assert_eq!(custom, Some(valid_addons));
-        assert_eq!(detected, None);
-
-        // Stale saved path falls back to auto-detection (B5).
-        let stale = base.join("MissingWoW").join("_retail_").join("Interface").join("AddOns");
-        let mut probed_stale = false;
-        let (custom, detected) = resolve_startup_addons_dirs(Some(stale), || {
-            probed_stale = true;
-            Some(detected_addons.clone())
-        });
-        assert!(probed_stale, "stale saved path must trigger auto-detection fallback");
-        assert_eq!(custom, None);
-        assert_eq!(detected, Some(detected_addons));
-
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[cfg(windows)]

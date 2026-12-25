@@ -14,7 +14,6 @@ pub enum Prefix {
 }
 
 impl Prefix {
-    #[cfg(test)]
     pub const ALL: [Prefix; 5] = [Prefix::Bg, Prefix::Instance, Prefix::Party, Prefix::Raid, Prefix::None];
 
     pub fn as_str(self) -> &'static str {

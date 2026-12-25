@@ -1,12 +1,12 @@
 #![windows_subsystem = "windows"]
 
-mod bridge;
+use nem_blitz_caller::{bridge, chat, comp, specs, strategy};
+
 mod bridge_installer;
-mod chat;
-mod comp;
+mod clipboard;
 mod platform;
-mod specs;
-mod strategy;
+mod prefs;
+mod session;
 mod theme;
 mod ui;
 mod updater;

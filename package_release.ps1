@@ -28,9 +28,19 @@ if ($Version -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z
 Push-Location $Root
 try {
     if (-not $SkipTests) {
-        Write-Host "Running unit tests..." -ForegroundColor Cyan
-        cargo test
-        if ($LASTEXITCODE -ne 0) { throw "cargo test failed" }
+        Write-Host "Running unit and Lua 5.1 contract tests (NBC_REQUIRE_LUA51=1)..." -ForegroundColor Cyan
+        $PrevRequireLua = $env:NBC_REQUIRE_LUA51
+        $env:NBC_REQUIRE_LUA51 = "1"
+        try {
+            cargo test --locked
+            if ($LASTEXITCODE -ne 0) { throw "cargo test failed" }
+        } finally {
+            if ($null -eq $PrevRequireLua) {
+                Remove-Item Env:NBC_REQUIRE_LUA51 -ErrorAction SilentlyContinue
+            } else {
+                $env:NBC_REQUIRE_LUA51 = $PrevRequireLua
+            }
+        }
     }
 
     Write-Host "Building release binary (static CRT + scrubbed paths)..." -ForegroundColor Cyan
@@ -49,7 +59,7 @@ try {
     New-Item -ItemType Directory -Force -Path $Dist | Out-Null
     $ReleaseExe = Join-Path $Root "target\release\NemBlitzCaller.exe"
 
-    # Verify zero local user-profile / username paths leaked into the release binary (ASCII & UTF-16LE, case-insensitive).
+    # Verify zero local user-profile / username paths and zero dynamic VCRUNTIME140.dll refs leaked into the release binary.
     $ExeBytes = [System.IO.File]::ReadAllBytes($ReleaseExe)
     $ExeAscii = [System.Text.Encoding]::ASCII.GetString($ExeBytes)
     $ExeUtf16 = [System.Text.Encoding]::Unicode.GetString($ExeBytes)
@@ -63,6 +73,10 @@ try {
         if ($AsciiHits -gt 0 -or $Utf16Hits -gt 0) {
             throw "Release binary $ReleaseExe leaked local user path '$Needle' (ASCII=$AsciiHits, UTF-16LE=$Utf16Hits)."
         }
+    }
+    $VcRuntimeHits = [regex]::Matches($ExeAscii, [regex]::Escape('VCRUNTIME140.dll'), 'IgnoreCase').Count
+    if ($VcRuntimeHits -gt 0) {
+        throw "Release binary $ReleaseExe references dynamic VCRUNTIME140.dll ($VcRuntimeHits hits); expected static CRT."
     }
     $DistExe = Join-Path $Dist "NemBlitzCaller.exe"
     try {
@@ -83,8 +97,15 @@ try {
     if (Test-Path $DeskZip) { Remove-Item -Force $DeskZip }
     Compress-Archive -Path (Join-Path $DeskStage "*") -DestinationPath $DeskZip -CompressionLevel Optimal
 
-    # 2. Standalone CurseForge / Interface\AddOns zip
-    $AddonZip = Join-Path $Dist "NemBlitzBridge-120107.zip"
+    # 2. Standalone CurseForge / Interface\AddOns zip (interface suffix derived from NemBlitzBridge.toc)
+    $BridgeToc = Join-Path $Root "addon\NemBlitzBridge\NemBlitzBridge.toc"
+    $TocRaw = (Get-Content -Path $BridgeToc -Raw).TrimStart([char]0xFEFF)
+    $InterfaceMatch = [regex]::Match($TocRaw, '(?m)^##\s*Interface\s*:\s*([0-9]+)\b')
+    if (-not $InterfaceMatch.Success) {
+        throw "Could not extract '## Interface:' number from $BridgeToc."
+    }
+    $InterfaceVersion = $InterfaceMatch.Groups[1].Value
+    $AddonZip = Join-Path $Dist "NemBlitzBridge-$InterfaceVersion.zip"
     if (Test-Path $AddonZip) { Remove-Item -Force $AddonZip }
     Compress-Archive -Path (Join-Path $Root "addon\NemBlitzBridge") -DestinationPath $AddonZip -CompressionLevel Optimal
 

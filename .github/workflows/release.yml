@@ -61,8 +61,23 @@ jobs:
           echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
           echo "PLIST_VERSION=${PLIST_VERSION}" >> "$GITHUB_ENV"
 
-      - name: Run unit tests
-        run: cargo test
+      - name: Set up Python for Lua 5.1 bridge tests
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned lupa (Lua 5.1)
+        shell: bash
+        run: python -m pip install --no-cache-dir "lupa==2.9"
+
+      - name: Run unit and Lua 5.1 contract tests
+        shell: bash
+        env:
+          NBC_REQUIRE_LUA51: "1"
+        run: |
+          set -euo pipefail
+          cargo test --locked
+          python tests/run_bridge_addon_tests.py
 
       - name: Build Apple Silicon (aarch64-apple-darwin)
         shell: bash
@@ -95,6 +110,40 @@ jobs:
           lipo -info dist/NemBlitzCaller
           echo "${FILE_OUT}" | grep -q "arm64"
           echo "${FILE_OUT}" | grep -q "x86_64"
+
+      - name: Verify zero local build-path leaks in Universal Mach-O binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os, sys
+
+          data = open("dist/NemBlitzCaller", "rb").read()
+          ascii_text = data.decode("latin-1").lower()
+          utf16_text = data.decode("utf-16-le", errors="ignore").lower()
+
+          needles = []
+          for val in (
+              os.environ.get("HOME", ""),
+              os.environ.get("GITHUB_WORKSPACE", ""),
+              f"/Users/{os.environ['USER']}" if os.environ.get("USER") else "",
+          ):
+              if val and val not in needles:
+                  needles.append(val)
+
+          for needle in needles:
+              low = needle.lower()
+              a_hits = ascii_text.count(low)
+              u_hits = utf16_text.count(low)
+              if a_hits > 0 or u_hits > 0:
+                  print(
+                      f"::error::Release binary dist/NemBlitzCaller leaked local path '{needle}' (ASCII={a_hits}, UTF-16LE={u_hits}).",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+
+          print(f"Verified zero local path leaks in dist/NemBlitzCaller (checked {len(needles)} needles).")
+          PY
 
       - name: Assemble Nem Blitz Caller.app bundle
         shell: bash
@@ -243,9 +292,25 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
+      - name: Set up Python for Lua 5.1 bridge tests
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned lupa (Lua 5.1)
+        shell: pwsh
+        run: |
+          python -m pip install --no-cache-dir "lupa==2.9"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Test, build, and package Windows + NemBlitzBridge zips
         shell: pwsh
-        run: .\package_release.ps1
+        env:
+          NBC_REQUIRE_LUA51: "1"
+        run: |
+          .\package_release.ps1
+          python tests/run_bridge_addon_tests.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Windows + Bridge artifacts
         uses: actions/upload-artifact@v4

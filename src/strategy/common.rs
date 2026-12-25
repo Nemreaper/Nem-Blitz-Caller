@@ -86,7 +86,7 @@ pub fn fc_key(s: &Spec) -> i32 {
 /// No-tank flag carrier key: preserves `fc_key` ordering and breaks the 18-point tie as
 /// Mistweaver > DPS (Balance, Windwalker) > Resto Druid.
 pub fn no_tank_fc_key(s: &Spec) -> i32 {
-    let tie = if s.wow_spec_id == 270 {
+    let tie = if s.is_mistweaver() {
         2
     } else if s.role != Role::Healer {
         1
@@ -130,34 +130,6 @@ pub fn knock_key(s: &Spec) -> i32 {
 /// Healer that can keep up with a carrier.
 pub fn escort_key(s: &Spec) -> i32 {
     n(s.mobility) * 3 + n(s.sitter) + if s.grip_ally { 2 } else { 0 }
-}
-
-/// Names a group of slots for chat. When the team is still partial, unknown
-/// players are covered with "and the rest".
-#[allow(dead_code)]
-pub fn crowd(team: &Team, slots: &[usize]) -> String {
-    if slots.is_empty() {
-        return "Everyone else".to_string();
-    }
-    let g = group(team, slots);
-    if team.len() < MAX_TEAM { format!("{g} and the rest") } else { g }
-}
-
-/// Verb form for a named group: `single` for exactly one known player, `plural`
-/// otherwise. `crowd_partial` is true when the name came from [`crowd`] on a
-/// partial team, which always adds "and the rest".
-#[allow(dead_code)]
-pub fn verb<'a>(team: &Team, slots: &[usize], crowd_partial: bool, single: &'a str, plural: &'a str) -> &'a str {
-    let partial = crowd_partial && team.len() < MAX_TEAM;
-    if slots.len() == 1 && !partial { single } else { plural }
-}
-
-#[allow(dead_code)]
-pub fn name_or(team: &Team, slot: Option<usize>, fallback: &str) -> String {
-    match slot {
-        Some(i) => one(team, i),
-        None => fallback.to_string(),
-    }
 }
 
 /// Healer count once it is known: the team is full, or 2+ are already listed.

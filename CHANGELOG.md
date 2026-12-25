@@ -2,6 +2,18 @@
 
 All notable changes to **Nem: Blitz Caller** are documented in this file.
 
+## [0.9.1] - 2026-12-24
+
+### Architecture & Reliability
+- **Headless Match Session (`MatchSession`):** Extracted match state, plan reconciliation, copied markers, enemy intel adjustments, bridge import handling, and undo snapshots out of the UI layer into a standalone `src/session.rs` module with atomic mutators, synchronous reconciliation, and view-mode restoration when undoing `New match` from Match view.
+- **Standalone Clipboard Monitor & macOS Background Watcher:** Extracted `ClipboardMonitor` into `src/clipboard.rs` with centralized clipboard sequence synchronization and enabled background `NSPasteboard.changeCount` watching inside an Objective-C autorelease pool on macOS so idle auto-watch no longer polls on the main thread.
+- **Preferences Store & Modular UI:** Extracted `PrefsStore` (one-time corrupt backup recovery, atomic replacement writes, and 500ms resize debouncing) into `src/prefs.rs`, partitioned the desktop UI into five focused submodules (`src/ui/{mod,setup,strategy,drawers,widgets}.rs`), and expanded the forbidden UI glyph guard across all 11 user-facing modules.
+- **Off-Thread WoW Addon Discovery (`BridgeController`):** Consolidated WoW AddOns folder discovery, validation, and installation into `src/bridge_installer.rs` and moved startup saved-path validation and fallback multi-drive probing off the UI thread so sleeping, unplugged, or unreachable drives never stall launch.
+- **Updater Transport & Library Entry Point:** Added an internal `HttpTransport` seam in `src/updater.rs` decoupled from `egui` to exercise the real manual redirect loop and bounded reader in tests, introduced a thin `src/lib.rs` entry point, centralized named spec threat traits in `src/specs.rs` while preserving distinct enemy rot-cleave and SSM Lava memberships, and migrated `tests/bridge_contract.rs` cleanly onto the library crate.
+
+### Packaging, Docs & CI Gates
+- **Dynamic Addon Interface Packaging & Hardened CI:** Updated `package_release.ps1` to derive `NemBlitzBridge-<interface>.zip` directly from `NemBlitzBridge.toc`, enforce `NBC_REQUIRE_LUA51=1` and zero `VCRUNTIME140.dll` references, pinned `lupa==2.9` with mandatory Lua 5.1 tests on both Windows and macOS release jobs, added a macOS Universal binary path-leak check, included `tests/` in public exports, and synchronized `README.md` and `README.txt`.
+
 ## [0.9.0] - 2026-12-24
 
 ### Enemy Intel Strip

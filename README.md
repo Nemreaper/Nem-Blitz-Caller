@@ -16,7 +16,7 @@ Grab the latest release for your OS from [GitHub Releases](https://github.com/Ne
 
 | Platform | Download File | Install & Run |
 |---|---|---|
-| **Windows** (`x64`) | `NemBlitzCaller-win64.zip` | Extract anywhere and run `NemBlitzCaller.exe` (portable, no installer or Visual C++ Redistributable required) |
+| **Windows** (`x64`) | `NemBlitzCaller-vX.Y.Z-windows-x64.zip` | Extract anywhere and run `NemBlitzCaller.exe` (portable, no installer or Visual C++ Redistributable required) |
 | **macOS** (`Universal` — Apple Silicon & Intel) | `NemBlitzCaller-vX.Y.Z-macOS-Universal.zip` | Unzip and drag `Nem Blitz Caller.app` into **Applications** |
 
 The optional **NemBlitzBridge** addon is bundled inside the desktop app and installs in one click from Setup view (`Install addon`, with `Browse WoW folder…` as fallback). `NemBlitzBridge-120107.zip` also stays on GitHub Releases as an optional manual fallback.
@@ -46,6 +46,11 @@ The binary is built under `target/release/`. On Windows, `.\package_release.ps1`
    - Use the **Enemy** strip below your team summary to track enemy Stealth/Knocks (left-click +1, right-click -1), view imported threat badges, or click **Reset enemy** without clearing your team.
 2. Press `Space` / `Enter` (or click any card) to copy the next `/bg` line, then paste in WoW chat.
 3. Click **Match view** (or press `M`) for a compact overlay (including a slim read-only Enemy Intel bar when active); toggle **On top** to keep it over WoW.
+4. Reset controls stay scoped so you never wipe more than intended (all undoable with `Ctrl + Z` / `Cmd + Z`):
+   - **Reset copied**: clears copied markers only.
+   - **Reset enemy**: clears enemy Stealth, Knocks, and imported enemy specs while keeping your ally roster.
+   - **Clear**: clears the ally roster and enemy intel.
+   - **New match** (`Ctrl + N` / `Cmd + N`): clears team, enemy intel, and copied state for the next queue, auto-filling your pinned **My spec**.
 
 ## Hotkeys
 
@@ -55,6 +60,7 @@ On macOS, use `Cmd` in place of `Ctrl`.
 |---|---|
 | `Space` / `Enter` | Copy next Pre-gate / Assignment line |
 | `1` – `9` | Copy Quick Call #1 – #9 (repeatable) |
+| `Shift + 1` – `4` | Copy custom Quick Call #1 – #4 (repeatable) |
 | `M` | Toggle compact Match view |
 | `Ctrl + N` | New match (keeps pinned My spec) |
 | `Ctrl + V` | Paste `NBC1` comp string from NemBlitzBridge |

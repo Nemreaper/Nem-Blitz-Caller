@@ -1,0 +1,1739 @@
+//! Application UI shell: `BlitzApp`, top bar, frame orchestration, global hotkeys, and layout tests.
+
+mod drawers;
+mod setup;
+mod strategy;
+mod widgets;
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{
+    self, Align, ColorImage, CornerRadius, Event, Frame, Key, Layout, Margin, Rect, Sense, Stroke,
+    TextureHandle, TextureOptions, Ui, Vec2, ViewportCommand, WindowLevel, vec2,
+};
+
+use crate::bridge_installer::BridgeController;
+use crate::chat::Prefix;
+use crate::clipboard::{ClipboardMonitor, ManualRead};
+use crate::comp::Team;
+use crate::platform::CMD_KEY_LABEL;
+use crate::prefs::{MATCH_DEFAULT_SIZE, MATCH_MIN_H, MATCH_MIN_W, Prefs, PrefsStore};
+use crate::session::{HoverCollapseEffect, MatchSession, NoticeEffect, SessionEffects};
+use crate::strategy::{Map, Side};
+use crate::theme::{self, ACCENT, BG, BG_SIDE, BORDER, GREEN, TEXT, font_bold};
+use crate::updater::UpdaterController;
+
+use self::widgets::{
+    action_pill, bridge_top_pill, clear_focus, pill, status_badge, update_top_pill,
+};
+
+pub(super) const STATUS_NOTICE_DURATION: Duration = Duration::from_secs(4);
+const SETUP_MIN_SIZE: Vec2 = vec2(960.0, 620.0);
+const MATCH_MIN_SIZE: Vec2 = vec2(MATCH_MIN_W, MATCH_MIN_H);
+#[cfg(test)]
+const MATCH_ENEMY_BAR_BOTTOM_GAP: f32 = 6.0;
+
+/// Consolidated test-only layout observation metrics recorded during `render_frame`.
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct LayoutMetrics {
+    pub top_bar_gap: Option<f32>,
+    pub custom_editor_rendered: bool,
+    pub setup_enemy_strip_rect: Option<Rect>,
+    pub setup_team_panel_rect: Option<Rect>,
+    pub setup_team_content_size: Option<Vec2>,
+    pub setup_team_viewport_size: Option<Vec2>,
+    pub match_enemy_bar_rect: Option<Rect>,
+    pub match_enemy_bar_text: Option<String>,
+    pub match_card_viewport_h: Option<f32>,
+}
+
+#[cfg(test)]
+impl LayoutMetrics {
+    fn reset_frame(&mut self) {
+        self.custom_editor_rendered = false;
+        self.setup_enemy_strip_rect = None;
+        self.setup_team_panel_rect = None;
+        self.setup_team_content_size = None;
+        self.setup_team_viewport_size = None;
+        self.match_enemy_bar_rect = None;
+        self.match_enemy_bar_text = None;
+        self.match_card_viewport_h = None;
+    }
+}
+
+pub struct BlitzApp {
+    pub(super) session: MatchSession,
+    on_top: bool,
+    clipboard: ClipboardMonitor,
+    /// `(message, is_error, created_at)` shown briefly for clipboard errors or partial imports.
+    pub(super) status_notice: Option<(String, bool, Instant)>,
+    prefs_store: PrefsStore,
+    pub(super) match_view: bool,
+    pub(super) quick_dock_open: bool,
+    pub(super) custom_editor_open: bool,
+    pub(super) custom_draft: String,
+    saved_setup_size: Option<Vec2>,
+    entered_match_maximized: bool,
+    zoom: f32,
+    #[cfg(test)]
+    pub(super) metrics: LayoutMetrics,
+    /// Timestamp and pointer position of the last mouse card copy to ignore accidental slow double-clicks.
+    last_card_click: Option<(f64, egui::Pos2)>,
+    /// `(spec_id, timestamp)` after crossing the 8/8 full-team boundary so rapid clicks cannot immediately reverse.
+    pub(super) last_full_spec_click: Option<(u8, f64)>,
+    /// `Some(true)` = keyboard scroll (align top), `Some(false)` = mouse scroll (only if offscreen).
+    pub(super) scroll_to_next: Option<bool>,
+    /// Stored independently of `flash` so collapsing opener cards always re-align NEXT even if a Quick Call flashes.
+    pub(super) pending_realign: bool,
+    /// Tracks whether Mid-game promotion was active last frame so we reset scroll to 0 once.
+    pub(super) was_mid_first: bool,
+    /// Resets strategy scroll to top after map change, side change, Reset copied, or New match.
+    pub(super) reset_scroll: bool,
+    /// Sends unscaled MinInnerSize on the frame after zoom_factor updates.
+    pending_min_size: bool,
+    /// Prevents copied cards from collapsing under the user's cursor after mouse clicks.
+    pub(super) defer_collapse: bool,
+    /// Only cards clicked during the current mouse visit stay expanded; already-collapsed cards never re-expand.
+    pub(super) held_open: HashSet<String>,
+    /// Snapshot of widget focus at the start of the frame so Space/Enter cannot double-fire after clear_focus.
+    pub(super) had_focus_at_frame_start: bool,
+    brand_tex: TextureHandle,
+    pub(super) bridge: BridgeController,
+    pub(super) updater: UpdaterController,
+}
+
+impl BlitzApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, demo_state: Option<&str>) -> Self {
+        theme::install(&cc.egui_ctx);
+        let rgba = include_bytes!("../../assets/icon_64.rgba");
+        let img = ColorImage::from_rgba_unmultiplied([64, 64], rgba);
+        let brand_tex = cc
+            .egui_ctx
+            .load_texture("nem_brand_icon", img, TextureOptions::LINEAR);
+
+        let persist_prefs = demo_state.is_none();
+        let (prefs, prefs_store) = PrefsStore::open_default(persist_prefs);
+        if prefs.on_top {
+            cc.egui_ctx
+                .send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop));
+        }
+        let zoom_changed_at_launch = (prefs.zoom - 1.0).abs() > 0.01;
+        if zoom_changed_at_launch {
+            cc.egui_ctx.set_zoom_factor(prefs.zoom);
+        }
+
+        let mut map = Map::default();
+        let side = Side::default();
+        let mut team = Team::new();
+        let mut match_view = false;
+
+        if let Some(mode) = demo_state {
+            for id in [8u8, 5, 9, 27, 32, 38, 17, 13] {
+                team.add(id);
+            }
+            match mode {
+                "setup-eots" | "min-960" => map = Map::Eots,
+                "match-520" | "match-420" => {
+                    map = Map::Eots;
+                    match_view = true;
+                }
+                "wide-1600" => map = Map::Ab,
+                _ => {}
+            }
+        } else if let Some(my_id) = prefs.my_spec {
+            team.add(my_id);
+        }
+
+        let session = MatchSession::new(
+            map,
+            side,
+            team,
+            prefs.prefix,
+            prefs.my_spec,
+            prefs.custom_quick,
+        );
+        let bridge = if persist_prefs {
+            let bridge_wake_ctx = cc.egui_ctx.clone();
+            BridgeController::new(
+                prefs.addons_dir,
+                prefs.bridge_banner_dismissed,
+                move || bridge_wake_ctx.request_repaint(),
+            )
+        } else {
+            BridgeController::disabled()
+        };
+        let mut updater = UpdaterController::new();
+        if persist_prefs {
+            let upd_wake_ctx = cc.egui_ctx.clone();
+            updater.start_check(false, move || upd_wake_ctx.request_repaint());
+        }
+        let wake_ctx = cc.egui_ctx.clone();
+        let clipboard = ClipboardMonitor::new(
+            prefs.auto_watch,
+            persist_prefs,
+            Arc::new(move || wake_ctx.request_repaint()),
+        );
+        Self {
+            session,
+            on_top: prefs.on_top,
+            clipboard,
+            status_notice: None,
+            prefs_store,
+            match_view,
+            quick_dock_open: true,
+            custom_editor_open: false,
+            custom_draft: String::new(),
+            saved_setup_size: None,
+            entered_match_maximized: false,
+            zoom: prefs.zoom,
+            #[cfg(test)]
+            metrics: LayoutMetrics::default(),
+            last_card_click: None,
+            last_full_spec_click: None,
+            scroll_to_next: None,
+            pending_realign: false,
+            was_mid_first: false,
+            reset_scroll: false,
+            pending_min_size: zoom_changed_at_launch,
+            defer_collapse: false,
+            held_open: HashSet::new(),
+            had_focus_at_frame_start: false,
+            brand_tex,
+            bridge,
+            updater,
+        }
+    }
+
+    fn current_prefs(&self) -> Prefs {
+        Prefs {
+            on_top: self.on_top,
+            auto_watch: self.clipboard.is_watch_enabled(),
+            prefix: self.session.prefix(),
+            match_size: self.prefs_store.match_size(),
+            zoom: self.zoom,
+            my_spec: self.session.my_spec(),
+            custom_quick: self.session.custom_quick().to_vec(),
+            addons_dir: self.bridge.prefs_addons_dir(),
+            bridge_banner_dismissed: self.bridge.banner_dismissed(),
+        }
+    }
+
+    pub(super) fn save_prefs(&mut self) {
+        let prefs = self.current_prefs();
+        self.prefs_store.save(&prefs);
+    }
+
+    fn set_status_notice(&mut self, msg: String, is_error: bool, now: Instant) {
+        self.status_notice = Some((msg, is_error, now));
+    }
+
+    fn apply_session_effects_without_view(&mut self, eff: SessionEffects) {
+        debug_assert!(
+            eff.set_match_view.is_none(),
+            "match-view transition requires egui::Context"
+        );
+        if eff.reset_scroll {
+            self.reset_scroll = true;
+            self.was_mid_first = false;
+        }
+        if eff.clear_scroll_and_realign {
+            self.scroll_to_next = None;
+            self.pending_realign = false;
+        }
+        if let Some(scroll) = eff.scroll_to_next {
+            self.scroll_to_next = Some(scroll);
+        }
+        if eff.pending_realign {
+            self.pending_realign = true;
+        }
+        match eff.hover_collapse {
+            HoverCollapseEffect::Keep => {}
+            HoverCollapseEffect::Clear => {
+                self.defer_collapse = false;
+                self.held_open.clear();
+            }
+            HoverCollapseEffect::Hold { body, prev_flash } => {
+                self.defer_collapse = true;
+                self.held_open.insert(body);
+                if let Some(prev) = prev_flash {
+                    self.held_open.insert(prev);
+                }
+            }
+        }
+        if eff.clear_full_spec_bounce {
+            self.last_full_spec_click = None;
+        }
+        match eff.notice {
+            NoticeEffect::Keep => {}
+            NoticeEffect::Clear => self.status_notice = None,
+            NoticeEffect::ClearIfError => {
+                if self
+                    .status_notice
+                    .as_ref()
+                    .is_some_and(|(_, is_err, _)| *is_err)
+                {
+                    self.status_notice = None;
+                }
+            }
+            NoticeEffect::Info(msg) => self.set_status_notice(msg, false, Instant::now()),
+            NoticeEffect::Error(msg) => self.set_status_notice(msg, true, Instant::now()),
+        }
+        if eff.prefs_dirty {
+            self.save_prefs();
+        }
+    }
+
+    pub(super) fn apply_session_effects(&mut self, ctx: &egui::Context, mut eff: SessionEffects) {
+        let view_change = eff.set_match_view.take();
+        self.apply_session_effects_without_view(eff);
+        if let Some(enable) = view_change {
+            self.set_match_view(ctx, enable);
+        }
+    }
+
+    fn try_import_text(&mut self, raw: &str) -> bool {
+        let (ok, eff) = self.session.import_bridge_text(raw, false, self.match_view);
+        self.apply_session_effects_without_view(eff);
+        ok
+    }
+
+    fn try_import_clipboard_manual(&mut self) -> bool {
+        match self.clipboard.read_manual() {
+            ManualRead::NbcText(text) => self.try_import_text(&text),
+            ManualRead::Empty => {
+                self.set_status_notice(
+                    "Clipboard is empty — copy a comp from NemBlitzBridge first".to_string(),
+                    true,
+                    Instant::now(),
+                );
+                false
+            }
+            ManualRead::NotBridgeComp => {
+                self.set_status_notice(
+                    "No valid Blitz Bridge comp on clipboard".to_string(),
+                    true,
+                    Instant::now(),
+                );
+                false
+            }
+            ManualRead::Busy => {
+                self.set_status_notice(
+                    "Clipboard busy, try again".to_string(),
+                    true,
+                    Instant::now(),
+                );
+                false
+            }
+        }
+    }
+
+    fn poll_auto_watch(&mut self, ctx: &egui::Context, now: Instant) {
+        let poll = self
+            .clipboard
+            .poll_watch(now, self.session.last_imported_nbc());
+        if let Some(raw) = poll.candidate {
+            let (imported, eff) = self.session.import_bridge_text(&raw, true, self.match_view);
+            self.apply_session_effects_without_view(eff);
+            if imported {
+                ctx.request_repaint();
+            }
+        }
+        if let Some(after) = poll.repaint_after {
+            ctx.request_repaint_after(after);
+        }
+    }
+
+    fn set_match_view(&mut self, ctx: &egui::Context, enable: bool) {
+        if self.match_view == enable {
+            return;
+        }
+        let maximized = ctx.input(|i| i.viewport().maximized).unwrap_or(false);
+        let current_sz = ctx.input(|i| i.viewport().inner_rect.map(|r| r.size() * self.zoom));
+        if enable {
+            if !maximized {
+                self.saved_setup_size = current_sz;
+            }
+            self.entered_match_maximized = maximized;
+            ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(MATCH_MIN_SIZE));
+            if !maximized {
+                let sz = self.prefs_store.match_size();
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(sz[0], sz[1]) / self.zoom));
+            }
+        } else {
+            if !maximized
+                && !self.entered_match_maximized
+                && let Some(sz) = current_sz
+            {
+                self.prefs_store.set_match_size_immediate([sz.x, sz.y]);
+                self.save_prefs();
+            }
+            self.entered_match_maximized = false;
+            ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(SETUP_MIN_SIZE));
+            if !maximized && let Some(sz) = self.saved_setup_size.take() {
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(sz / self.zoom));
+            }
+        }
+        self.match_view = enable;
+    }
+
+    pub(super) fn handle_card_click(
+        &mut self,
+        ctx: &egui::Context,
+        i: usize,
+        from_pointer: bool,
+        pos: Option<egui::Pos2>,
+        now: f64,
+    ) -> bool {
+        let repeat = if from_pointer && let Some(p) = pos {
+            !self.session.line_is_repeatable(i)
+                && self
+                    .last_card_click
+                    .is_some_and(|(t, prev)| now - t < 0.5 && prev.distance(p) < 4.0)
+        } else {
+            false
+        };
+        if repeat {
+            return false;
+        }
+        let ok = self.copy(ctx, i, !from_pointer);
+        if ok && from_pointer && let Some(p) = pos {
+            self.last_card_click = Some((now, p));
+        }
+        ok
+    }
+
+    pub(super) fn copy(&mut self, ctx: &egui::Context, i: usize, from_keyboard: bool) -> bool {
+        let Some(text) = self.session.line_text(i).map(str::to_string) else {
+            return false;
+        };
+        if let Err(msg) = self.clipboard.write_text(&text) {
+            self.set_status_notice(msg.to_string(), true, Instant::now());
+            return false;
+        }
+        let now = ctx.input(|inp| inp.time);
+        let eff = self.session.commit_copy(i, from_keyboard, now);
+        self.apply_session_effects(ctx, eff);
+        true
+    }
+
+    fn top_bar(&mut self, ui: &mut Ui) {
+        let avail_w = ui.available_width();
+        let compact = self.match_view && avail_w < 720.0;
+        let update_pill = (!self.match_view)
+            .then(|| self.updater.top_pill_label())
+            .flatten();
+        let tight_setup = !self.match_view && avail_w < 1060.0 && update_pill.is_some();
+        let mut brand_right = 0.0f32;
+        let mut leftmost_pill = f32::INFINITY;
+        ui.horizontal_centered(|ui| {
+            let icon_resp =
+                ui.add(egui::Image::new(&self.brand_tex).fit_to_exact_size(vec2(26.0, 26.0)));
+            brand_right = icon_resp.rect.right();
+            if !compact {
+                ui.add_space(6.0);
+                let title_resp = ui.label(
+                    egui::RichText::new("Nem: Blitz Caller")
+                        .font(font_bold(18.0))
+                        .color(ACCENT),
+                );
+                brand_right = title_resp.rect.right();
+            }
+
+            if self.match_view {
+                ui.add_space(if compact { 6.0 } else { 14.0 });
+                let mut parts = vec![self.session.map().code().to_string()];
+                if !self.session.team().is_empty() {
+                    let s = self.session.team().summary();
+                    parts.push(format!("{}H {}T {}D", s.healers, s.tanks, s.dps));
+                }
+                let summary = parts.join(" · ");
+                let badge_resp = status_badge(ui, &summary, TEXT);
+                brand_right = badge_resp.rect.right();
+            }
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = if compact || tight_setup { 4.0 } else { 6.0 };
+
+                let on_top_label = if compact {
+                    if self.on_top { "Pin: ON" } else { "Pin" }
+                } else if tight_setup {
+                    if self.on_top { "Pin: ON" } else { "Pin: off" }
+                } else if self.on_top {
+                    "On top: ON"
+                } else {
+                    "On top: off"
+                };
+                let pin_min_w = if compact {
+                    38.0
+                } else if tight_setup {
+                    54.0
+                } else {
+                    92.0
+                };
+                let pin_resp = pill(ui, on_top_label, self.on_top, ACCENT, pin_min_w)
+                    .on_hover_text("Keep window above WoW (always on top)");
+                leftmost_pill = leftmost_pill.min(pin_resp.rect.left());
+                if pin_resp.clicked() {
+                    clear_focus(ui, pin_resp.id);
+                    self.on_top = !self.on_top;
+                    let level = if self.on_top {
+                        WindowLevel::AlwaysOnTop
+                    } else {
+                        WindowLevel::Normal
+                    };
+                    ui.ctx()
+                        .send_viewport_cmd(ViewportCommand::WindowLevel(level));
+                    self.save_prefs();
+                }
+
+                let chat_label = if compact || tight_setup {
+                    self.session.prefix().label().to_string()
+                } else {
+                    format!("Chat: {}", self.session.prefix().label())
+                };
+                let chat_min_w = if compact {
+                    36.0
+                } else if tight_setup {
+                    38.0
+                } else {
+                    86.0
+                };
+                let chat_resp = pill(
+                    ui,
+                    &chat_label,
+                    self.session.prefix() != Prefix::Bg,
+                    ACCENT,
+                    chat_min_w,
+                )
+                .on_hover_text(format!(
+                    "Click to cycle chat prefix (/bg, /i, /p, /ra, none); resets copied markers ({CMD_KEY_LABEL}+Z undoes). Right-click for /bg."
+                ));
+                leftmost_pill = leftmost_pill.min(chat_resp.rect.left());
+                if chat_resp.clicked() {
+                    clear_focus(ui, chat_resp.id);
+                    let ctx = ui.ctx().clone();
+                    let eff = self.session.cycle_prefix(self.match_view);
+                    self.apply_session_effects(&ctx, eff);
+                } else if chat_resp.secondary_clicked() {
+                    clear_focus(ui, chat_resp.id);
+                    let ctx = ui.ctx().clone();
+                    let eff = self.session.reset_prefix(self.match_view);
+                    self.apply_session_effects(&ctx, eff);
+                }
+
+                let mv_label = if compact {
+                    "Edit"
+                } else if self.match_view {
+                    "Edit setup"
+                } else if tight_setup {
+                    "Match"
+                } else {
+                    "Match view"
+                };
+                let mv_min_w = if compact {
+                    40.0
+                } else if tight_setup {
+                    54.0
+                } else {
+                    92.0
+                };
+                let mv_resp = action_pill(ui, mv_label, true, mv_min_w).on_hover_text(format!(
+                    "Toggle compact match overlay (M · {CMD_KEY_LABEL} +/- adjusts text size)"
+                ));
+                leftmost_pill = leftmost_pill.min(mv_resp.rect.left());
+                if mv_resp.clicked() {
+                    clear_focus(ui, mv_resp.id);
+                    let ctx = ui.ctx().clone();
+                    self.set_match_view(&ctx, !self.match_view);
+                }
+
+                ui.add_space(if compact || tight_setup { 4.0 } else { 6.0 });
+                let (div, _) = ui.allocate_exact_size(vec2(1.0, 18.0), Sense::hover());
+                ui.painter().rect_filled(div, CornerRadius::ZERO, BORDER);
+                ui.add_space(if compact || tight_setup { 4.0 } else { 6.0 });
+
+                let can_reset = self.session.can_reset_match();
+                let new_label = if compact || tight_setup {
+                    "New"
+                } else {
+                    "New match"
+                };
+                let new_min_w = if compact {
+                    38.0
+                } else if tight_setup {
+                    44.0
+                } else {
+                    86.0
+                };
+                let new_resp = action_pill(ui, new_label, can_reset, new_min_w).on_hover_text(
+                    format!(
+                        "Clear team and copied state for the next queue ({CMD_KEY_LABEL}+N · {CMD_KEY_LABEL}+Z restores)"
+                    ),
+                );
+                leftmost_pill = leftmost_pill.min(new_resp.rect.left());
+                if new_resp.clicked() {
+                    clear_focus(ui, new_resp.id);
+                    let ctx = ui.ctx().clone();
+                    let eff = self.session.new_match(self.match_view);
+                    self.apply_session_effects(&ctx, eff);
+                }
+
+                if !compact {
+                    let watch_on = self.clipboard.is_watch_enabled();
+                    let watch_lbl = if watch_on { "Watch: ON" } else { "Watch: off" };
+                    let w_resp = pill(
+                        ui,
+                        watch_lbl,
+                        watch_on,
+                        GREEN,
+                        if tight_setup { 72.0 } else { 82.0 },
+                    )
+                    .on_hover_text("Auto-import NBC1 comp strings copied from NemBlitzBridge in WoW");
+                    leftmost_pill = leftmost_pill.min(w_resp.rect.left());
+                    if w_resp.clicked() {
+                        clear_focus(ui, w_resp.id);
+                        self.clipboard.set_watch_enabled(!watch_on);
+                        self.save_prefs();
+                    }
+
+                    let paste_lbl = if tight_setup { "Paste" } else { "Paste comp" };
+                    let paste_resp = action_pill(
+                        ui,
+                        paste_lbl,
+                        true,
+                        if tight_setup { 50.0 } else { 84.0 },
+                    )
+                    .on_hover_text(format!(
+                        "Import an NBC1 comp string from clipboard ({CMD_KEY_LABEL}+V)"
+                    ));
+                    leftmost_pill = leftmost_pill.min(paste_resp.rect.left());
+                    if paste_resp.clicked() {
+                        clear_focus(ui, paste_resp.id);
+                        self.try_import_clipboard_manual();
+                    }
+
+                    if !self.match_view {
+                        let bridge_resp = bridge_top_pill(
+                            ui,
+                            self.bridge.status(),
+                            self.bridge.drawer_open(),
+                            self.bridge.banner_dismissed(),
+                        );
+                        leftmost_pill = leftmost_pill.min(bridge_resp.rect.left());
+                        if bridge_resp.clicked() {
+                            clear_focus(ui, bridge_resp.id);
+                            self.bridge.toggle_drawer();
+                        }
+
+                        if let Some(pill_label) = update_pill {
+                            let upd_resp =
+                                update_top_pill(ui, &pill_label, self.updater.drawer_open());
+                            leftmost_pill = leftmost_pill.min(upd_resp.rect.left());
+                            if upd_resp.clicked() {
+                                clear_focus(ui, upd_resp.id);
+                                self.updater.toggle_drawer();
+                            }
+                        }
+                    }
+                }
+            });
+        });
+        #[cfg(test)]
+        {
+            self.metrics.top_bar_gap = (leftmost_pill.is_finite()).then_some(leftmost_pill - brand_right);
+        }
+        let _ = (brand_right, leftmost_pill);
+    }
+
+    fn render_frame(&mut self, ui: &mut Ui) -> (Option<Rect>, Option<Rect>, Rect) {
+        #[cfg(test)]
+        self.metrics.reset_frame();
+        self.had_focus_at_frame_start = ui.ctx().memory(|m| m.focused().is_some());
+
+        // Poll background update-check and WoW folder cold-start detection events.
+        self.updater.poll();
+        self.bridge.poll();
+        if self.updater.is_busy() || self.bridge.is_detecting() {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }
+
+        // Apply pending MinInnerSize on the frame after zoom_factor changed.
+        if self.pending_min_size {
+            self.pending_min_size = false;
+            let min_sz = if self.match_view {
+                MATCH_MIN_SIZE
+            } else {
+                SETUP_MIN_SIZE
+            };
+            ui.ctx()
+                .send_viewport_cmd(ViewportCommand::MinInnerSize(min_sz));
+        }
+
+        // Persist Match view size dynamically, debounced ~500ms after the last size change.
+        let now_instant = Instant::now();
+        let cur_prefs = self.current_prefs();
+        self.prefs_store
+            .flush_pending_match_size_save(now_instant, &cur_prefs);
+        if self.match_view && self.prefs_store.is_enabled() {
+            let (maximized, cur_sz, pointer_down) = ui.ctx().input(|i| {
+                (
+                    i.viewport().maximized.unwrap_or(false),
+                    i.viewport().inner_rect.map(|r| r.size()),
+                    i.pointer.any_down(),
+                )
+            });
+            if !maximized
+                && !pointer_down
+                && let Some(sz) = cur_sz
+            {
+                if self.entered_match_maximized {
+                    self.entered_match_maximized = false;
+                    let saved = self.prefs_store.match_size();
+                    ui.ctx().send_viewport_cmd(ViewportCommand::InnerSize(
+                        vec2(saved[0], saved[1]) / self.zoom,
+                    ));
+                } else {
+                    let unzoomed = sz * self.zoom;
+                    self.prefs_store
+                        .schedule_match_size_save([unzoomed.x, unzoomed.y], now_instant);
+                }
+            }
+        }
+        if let Some(rem) = self.prefs_store.pending_save_remaining(now_instant) {
+            ui.ctx().request_repaint_after(rem);
+        }
+
+        // Global hotkeys: Ctrl+Z undo, Ctrl+N new match, Ctrl+V paste comp, M match view, Ctrl+/-/0 zoom.
+        let text_editing = ui.ctx().egui_wants_keyboard_input();
+        let (do_undo, do_new, do_match_toggle, zoom_delta, pasted_text) = ui.ctx().input(|i| {
+            let mut undo = false;
+            let mut new_m = false;
+            let mut match_t = false;
+            let mut zd = 0i8;
+            let mut pasted: Option<String> = None;
+            for ev in &i.events {
+                match ev {
+                    Event::Paste(s) if !text_editing => pasted = Some(s.clone()),
+                    Event::Key {
+                        key,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                        ..
+                    } => {
+                        if modifiers.command {
+                            match key {
+                                Key::Z if !modifiers.shift && !modifiers.alt && !text_editing => {
+                                    undo = true
+                                }
+                                Key::N if !modifiers.shift && !modifiers.alt => new_m = true,
+                                Key::Plus | Key::Equals => zd = 1,
+                                Key::Minus => zd = -1,
+                                Key::Num0 => zd = 2,
+                                _ => {}
+                            }
+                        } else if !modifiers.any() && !text_editing && *key == Key::M {
+                            match_t = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            (undo, new_m, match_t, zd, pasted)
+        });
+        if let Some(txt) = pasted_text {
+            self.try_import_text(&txt);
+        }
+        if do_undo && self.session.can_undo(self.match_view) {
+            let ctx = ui.ctx().clone();
+            let eff = self.session.undo(self.match_view);
+            self.apply_session_effects(&ctx, eff);
+        }
+        if do_new && self.session.can_reset_match() {
+            let ctx = ui.ctx().clone();
+            let eff = self.session.new_match(self.match_view);
+            self.apply_session_effects(&ctx, eff);
+        }
+        if do_match_toggle {
+            let ctx = ui.ctx().clone();
+            self.set_match_view(&ctx, !self.match_view);
+        }
+        if zoom_delta != 0 {
+            let win_sz = ui.ctx().input(|i| {
+                i.viewport().inner_rect.map_or(
+                    if self.match_view {
+                        vec2(MATCH_DEFAULT_SIZE[0], MATCH_DEFAULT_SIZE[1])
+                    } else {
+                        vec2(1180.0, 760.0)
+                    },
+                    |r| r.size(),
+                )
+            }) * self.zoom;
+            let min_sz = if self.match_view {
+                MATCH_MIN_SIZE
+            } else {
+                SETUP_MIN_SIZE
+            };
+            let max_z = (win_sz.x / min_sz.x)
+                .min(win_sz.y / min_sz.y)
+                .clamp(1.0, 1.25);
+            let new_zoom = match zoom_delta {
+                1 => (self.zoom + 0.1).min(max_z),
+                -1 => (self.zoom - 0.1).max(0.9),
+                _ => 1.0,
+            };
+            if (new_zoom - self.zoom).abs() > 0.005 {
+                self.zoom = new_zoom;
+                ui.ctx().set_zoom_factor(self.zoom);
+                self.pending_min_size = true;
+                self.save_prefs();
+            }
+        }
+
+        let top_resp = egui::Panel::top("top")
+            .exact_size(52.0)
+            .frame(Frame::new().fill(BG_SIDE).inner_margin(Margin::symmetric(14, 8)))
+            .show(ui, |ui| self.top_bar(ui));
+        let r = top_resp.response.rect;
+        ui.painter().line_segment(
+            [
+                egui::pos2(r.left(), r.bottom() - 0.5),
+                egui::pos2(r.right(), r.bottom() - 0.5),
+            ],
+            Stroke::new(1.0, BORDER),
+        );
+
+        let mut update_drawer_rect = None;
+        if !self.match_view && self.updater.drawer_open() {
+            let upd_resp = egui::Panel::top("update_drawer")
+                .frame(Frame::new().fill(BG_SIDE).inner_margin(Margin::symmetric(14, 6)))
+                .show(ui, |ui| self.update_drawer(ui));
+            let ur = upd_resp.response.rect;
+            update_drawer_rect = Some(ur);
+            ui.painter().line_segment(
+                [
+                    egui::pos2(ur.left(), ur.bottom() - 0.5),
+                    egui::pos2(ur.right(), ur.bottom() - 0.5),
+                ],
+                Stroke::new(1.0, BORDER),
+            );
+        }
+
+        let mut bridge_drawer_rect = None;
+        if !self.match_view && self.bridge.drawer_open() {
+            let drawer_resp = egui::Panel::top("bridge_drawer")
+                .frame(Frame::new().fill(BG_SIDE).inner_margin(Margin::symmetric(14, 6)))
+                .show(ui, |ui| self.bridge_drawer(ui));
+            let dr = drawer_resp.response.rect;
+            bridge_drawer_rect = Some(dr);
+            ui.painter().line_segment(
+                [
+                    egui::pos2(dr.left(), dr.bottom() - 0.5),
+                    egui::pos2(dr.right(), dr.bottom() - 0.5),
+                ],
+                Stroke::new(1.0, BORDER),
+            );
+        }
+
+        if !self.match_view {
+            let maps_resp = egui::Panel::left("maps")
+                .exact_size(232.0)
+                .resizable(false)
+                .frame(Frame::new().fill(BG_SIDE).inner_margin(Margin::symmetric(12, 10)))
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("map_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 6.0;
+                            self.map_list(ui);
+                        });
+                });
+            let mr = maps_resp.response.rect;
+            ui.painter().line_segment(
+                [
+                    egui::pos2(mr.right() - 0.5, mr.top()),
+                    egui::pos2(mr.right() - 0.5, mr.bottom()),
+                ],
+                Stroke::new(1.0, BORDER),
+            );
+
+            let team_w = if ui.available_width() < 860.0 {
+                384.0
+            } else {
+                420.0
+            };
+            let mut team_sa_metrics: Option<(Vec2, Vec2)> = None;
+            let team_resp = egui::Panel::left("team")
+                .exact_size(team_w)
+                .resizable(false)
+                .frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(14, 10)))
+                .show(ui, |ui| {
+                    let panel_h = ui.available_height();
+                    let sa_out = egui::ScrollArea::vertical()
+                        .id_salt("team_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 5.0;
+                            self.team_builder(ui, panel_h);
+                        });
+                    team_sa_metrics = Some((sa_out.content_size, sa_out.inner_rect.size()));
+                });
+            let tr = team_resp.response.rect;
+            #[cfg(test)]
+            {
+                self.metrics.setup_team_panel_rect = Some(tr);
+                if let Some((content_sz, viewport_sz)) = team_sa_metrics {
+                    self.metrics.setup_team_content_size = Some(content_sz);
+                    self.metrics.setup_team_viewport_size = Some(viewport_sz);
+                }
+            }
+            let _ = team_sa_metrics;
+            ui.painter().line_segment(
+                [
+                    egui::pos2(tr.right() - 0.5, tr.top()),
+                    egui::pos2(tr.right() - 0.5, tr.bottom()),
+                ],
+                Stroke::new(1.0, BORDER),
+            );
+        }
+
+        let central_resp = egui::CentralPanel::default()
+            .frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(16, 10)))
+            .show(ui, |ui| self.strategy(ui));
+
+        (update_drawer_rect, bridge_drawer_rect, central_resp.response.rect)
+    }
+}
+
+impl eframe::App for BlitzApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let now = Instant::now();
+        self.poll_auto_watch(ctx, now);
+        let prefs = self.current_prefs();
+        self.prefs_store.flush_pending_match_size_save(now, &prefs);
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let _ = self.render_frame(ui);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let prefs = self.current_prefs();
+        self.prefs_store.flush_pending_match_size_save_now(&prefs);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge_installer::{BridgeNotice, BridgeStatus};
+    use crate::clipboard::test_support::{FakeClipState, FakeClipboard};
+    use crate::updater::{self, UpdaterState};
+    use eframe::egui::Color32;
+    use std::cell::RefCell;
+    use std::path::PathBuf;
+    use std::rc::Rc;
+
+    fn test_app_with_clip(
+        map: Map,
+        side: Side,
+    ) -> (egui::Context, BlitzApp, Rc<RefCell<FakeClipState>>) {
+        let ctx = egui::Context::default();
+        let mut team = Team::new();
+        for id in [8u8, 5, 9, 27, 32, 38, 17, 13] {
+            team.add(id);
+        }
+        let session = MatchSession::new(map, side, team, Prefix::Bg, None, Vec::new());
+        let brand_tex = ctx.load_texture(
+            "test_icon",
+            ColorImage::new([1, 1], vec![Color32::TRANSPARENT]),
+            TextureOptions::NEAREST,
+        );
+        let clip_state = Rc::new(RefCell::new(FakeClipState {
+            seq: Some(1),
+            ..Default::default()
+        }));
+        let clipboard = ClipboardMonitor::with_backend(
+            false,
+            false,
+            Box::new(FakeClipboard(Rc::clone(&clip_state))),
+        );
+        let app = BlitzApp {
+            session,
+            on_top: false,
+            clipboard,
+            status_notice: None,
+            prefs_store: PrefsStore::disabled(),
+            match_view: false,
+            quick_dock_open: true,
+            custom_editor_open: false,
+            custom_draft: String::new(),
+            saved_setup_size: None,
+            entered_match_maximized: false,
+            zoom: 1.0,
+            metrics: LayoutMetrics::default(),
+            last_card_click: None,
+            last_full_spec_click: None,
+            scroll_to_next: None,
+            pending_realign: false,
+            was_mid_first: false,
+            reset_scroll: false,
+            pending_min_size: false,
+            defer_collapse: false,
+            held_open: HashSet::new(),
+            had_focus_at_frame_start: false,
+            brand_tex,
+            bridge: BridgeController::disabled(),
+            updater: UpdaterController::new(),
+        };
+        (ctx, app, clip_state)
+    }
+
+    fn test_app(map: Map, side: Side) -> (egui::Context, BlitzApp) {
+        let (ctx, app, _) = test_app_with_clip(map, side);
+        (ctx, app)
+    }
+
+    fn run_setup_frame(
+        ctx: &egui::Context,
+        app: &mut BlitzApp,
+        size: Vec2,
+    ) -> (Option<Rect>, Option<Rect>, Rect) {
+        let mut rects = (None, None, Rect::NOTHING);
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                rects = app.render_frame(ui);
+            });
+            out.textures_delta.clear();
+        }
+        rects
+    }
+
+    fn sample_release_info() -> updater::ReleaseInfo {
+        updater::ReleaseInfo {
+            version: "0.4.2".to_string(),
+            summary: Some(
+                "Compact drawer layout fix and bridge status indicator polish.".to_string(),
+            ),
+            release_url: "https://github.com/Nemreaper/Nem-Blitz-Caller/releases/tag/v0.4.2"
+                .to_string(),
+        }
+    }
+
+    /// Returns the production code slice of a Rust source file before its top-level
+    /// `#[cfg(test)] mod ...` block, or the entire file when no embedded test module exists.
+    fn production_slice(src: &str) -> &str {
+        let mut offset = 0usize;
+        let mut lines = src.split_inclusive('\n').peekable();
+        while let Some(line) = lines.next() {
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            if trimmed == "#[cfg(test)]"
+                && let Some(next_line) = lines.peek()
+            {
+                let next_trimmed = next_line.trim_end_matches(['\r', '\n']);
+                if next_trimmed.starts_with("mod ") {
+                    return &src[..offset];
+                }
+            }
+            offset += line.len();
+        }
+        src
+    }
+
+    /// Scans a source file's production code (ignoring comments and any trailing `#[cfg(test)] mod`)
+    /// for glyphs known to render as missing-glyph tofu boxes on default Windows/egui fonts.
+    fn find_forbidden_ui_glyph(name: &str, src: &str) -> Option<(usize, char, String)> {
+        const FORBIDDEN: &[char] = &[
+            '\u{2713}', '\u{2714}', '\u{2717}', '\u{2715}', '\u{2197}', '\u{2192}',
+        ];
+        let prod = production_slice(src);
+        assert!(!prod.is_empty(), "{name} produced empty production slice");
+        for (idx, line) in prod.lines().enumerate() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            for &ch in FORBIDDEN {
+                if line.contains(ch) {
+                    return Some((idx + 1, ch, trimmed.to_string()));
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn forbidden_glyph_guard_rejects_injected_glyph_with_and_without_test_mod() {
+        // File WITHOUT an embedded #[cfg(test)] mod: injected glyph in production triggers hit.
+        let no_test_mod = "pub fn label() -> &'static str { \"Done \u{2713}\" }\n";
+        let hit = find_forbidden_ui_glyph("synthetic_no_test.rs", no_test_mod);
+        assert_eq!(hit.map(|(line, ch, _)| (line, ch)), Some((1, '\u{2713}')));
+
+        // File WITH an embedded #[cfg(test)] mod: production hit is caught, test-mod glyph is ignored.
+        let with_test_mod_hit =
+            "pub fn label() -> &'static str { \"Go \u{2192} mid\" }\n\n#[cfg(test)]\nmod tests {}\n";
+        let hit2 = find_forbidden_ui_glyph("synthetic_with_test.rs", with_test_mod_hit);
+        assert_eq!(hit2.map(|(line, ch, _)| (line, ch)), Some((1, '\u{2192}')));
+
+        let only_in_test_mod =
+            "pub fn ok() -> &'static str { \"Clean\" }\n// comment \u{2713}\n#[cfg(test)]\nmod tests {\n    const X: char = '\u{2717}';\n}\n";
+        assert_eq!(find_forbidden_ui_glyph("synthetic_clean.rs", only_in_test_mod), None);
+    }
+
+    #[test]
+    fn ui_and_updater_contain_no_unsupported_symbol_glyphs() {
+        for (name, src) in [
+            ("src/ui/mod.rs", include_str!("mod.rs")),
+            ("src/ui/setup.rs", include_str!("setup.rs")),
+            ("src/ui/strategy.rs", include_str!("strategy.rs")),
+            ("src/ui/drawers.rs", include_str!("drawers.rs")),
+            ("src/ui/widgets.rs", include_str!("widgets.rs")),
+            ("src/session.rs", include_str!("../session.rs")),
+            ("src/clipboard.rs", include_str!("../clipboard.rs")),
+            ("src/prefs.rs", include_str!("../prefs.rs")),
+            ("src/bridge_installer.rs", include_str!("../bridge_installer.rs")),
+            ("src/updater.rs", include_str!("../updater.rs")),
+            ("src/comp.rs", include_str!("../comp.rs")),
+        ] {
+            if let Some((line_no, ch, trimmed)) = find_forbidden_ui_glyph(name, src) {
+                panic!(
+                    "{name}:{line_no} contains forbidden UI glyph U+{:04X}: {trimmed}",
+                    ch as u32
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn new_match_from_match_view_ctrl_z_restores_match_view() {
+        let (ctx, mut app) = test_app(Map::Eots, Side::Horde);
+        theme::install(&ctx);
+        app.match_view = true;
+        assert!(app.copy(&ctx, 0, true));
+        assert!(app.session.copied()[0]);
+
+        let send_cmd_key = |ctx: &egui::Context, app: &mut BlitzApp, key: Key, size: Vec2| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            input.events.push(Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            });
+            let mut out = ctx.run_ui(input, |ui| {
+                let _ = app.render_frame(ui);
+            });
+            out.textures_delta.clear();
+        };
+
+        send_cmd_key(&ctx, &mut app, Key::N, MATCH_MIN_SIZE);
+        assert!(!app.match_view, "New match from Match view should return to Setup view");
+        assert!(app.session.team().is_empty());
+
+        send_cmd_key(&ctx, &mut app, Key::Z, SETUP_MIN_SIZE);
+        assert!(app.match_view, "Undo after New match from Match view must restore Match view");
+        assert_eq!(app.session.map(), Map::Eots);
+        assert_eq!(app.session.side(), Side::Horde);
+        assert_eq!(app.session.team().len(), 8);
+        assert!(app.session.copied()[0]);
+    }
+
+    #[test]
+    fn on_exit_flushes_pending_debounced_match_size_immediately() {
+        let dir = std::env::temp_dir().join(format!(
+            "nbc_ui_on_exit_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let prefs_path = dir.join("prefs.txt");
+
+        let (_ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        let (_, store) = PrefsStore::open(prefs_path.clone());
+        app.prefs_store = store;
+
+        let t0 = Instant::now();
+        assert!(app.prefs_store.schedule_match_size_save([612.0, 734.0], t0));
+        assert!(!prefs_path.exists());
+
+        eframe::App::on_exit(&mut app, None);
+        assert!(app.prefs_store.pending_save_remaining(t0).is_none());
+        let saved_raw = std::fs::read_to_string(&prefs_path).expect("on_exit must write prefs.txt");
+        assert_eq!(Prefs::parse(&saved_raw).match_size, [612.0, 734.0]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn f6_unplugged_addons_dir_is_preserved_across_prefs_saves() {
+        let dir = std::env::temp_dir().join(format!(
+            "nbc_f6_unplugged_addons_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let prefs_path = dir.join("prefs.txt");
+        let unplugged_addons = dir
+            .join("ExternalDriveWoW")
+            .join("_retail_")
+            .join("Interface")
+            .join("AddOns");
+
+        let (_ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        let (_, store) = PrefsStore::open(prefs_path.clone());
+        app.prefs_store = store;
+        app.bridge = BridgeController::new_with_deps(
+            Some(unplugged_addons.clone()),
+            false,
+            || None,
+            || {},
+            Box::new(|_| None),
+        );
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while app.bridge.is_detecting() && Instant::now() < deadline {
+            app.bridge.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        app.on_top = true;
+        app.save_prefs();
+        let reloaded = Prefs::load_from(&prefs_path);
+        assert!(reloaded.on_top);
+        assert_eq!(
+            reloaded.addons_dir,
+            Some(unplugged_addons.clone()),
+            "temporarily unavailable AddOns path must not be deleted on prefs save"
+        );
+
+        std::fs::create_dir_all(unplugged_addons.parent().unwrap().parent().unwrap()).unwrap();
+        app.bridge.refresh_status();
+        assert_eq!(app.bridge.active_addons_dir(), Some(unplugged_addons.as_path()));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bridge_drawer_layout_is_compact_at_960x620() {
+        let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        theme::install(&ctx);
+        let custom_dir = Some(PathBuf::from(
+            r"C:\Program Files (x86)\World of Warcraft\_retail_\Interface\AddOns",
+        ));
+
+        let statuses = [
+            (BridgeStatus::NotInstalled, None),
+            (
+                BridgeStatus::Installed { version: "1.0.0".to_string() },
+                Some(BridgeNotice::Installed),
+            ),
+            (
+                BridgeStatus::UpdateAvailable {
+                    installed: "0.9.0".to_string(),
+                    bundled: "1.0.0".to_string(),
+                },
+                None,
+            ),
+            (
+                BridgeStatus::Newer {
+                    installed: "9.9.9".to_string(),
+                    bundled: "1.0.0".to_string(),
+                },
+                None,
+            ),
+        ];
+
+        for (status, notice) in statuses {
+            app.bridge.set_test_state(status, notice, true, custom_dir.clone());
+            let (upd_rect, bridge_rect, content_rect) = run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
+            assert!(upd_rect.is_none());
+            let br = bridge_rect.expect("bridge drawer should render");
+            assert!(br.height() > 24.0 && br.height() < 150.0);
+            assert!(content_rect.height() > 300.0);
+        }
+    }
+
+    #[test]
+    fn updater_drawer_layout_is_compact_across_all_states_at_960x620() {
+        let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        theme::install(&ctx);
+        let info = sample_release_info();
+
+        let states: Vec<(&str, UpdaterState)> = vec![
+            ("Available", UpdaterState::Available(info)),
+            (
+                "Error",
+                UpdaterState::Error {
+                    message: updater::MSG_CHECK_FAILED.to_string(),
+                    release_url: updater::GITHUB_RELEASES_URL.to_string(),
+                },
+            ),
+        ];
+
+        for (name, st) in states {
+            app.updater.set_test_state(st, true);
+            let (upd_rect, bridge_rect, content_rect) = run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
+            assert!(bridge_rect.is_none());
+            let ur = upd_rect.unwrap_or_else(|| panic!("updater drawer should render in {name}"));
+            assert!(ur.height() > 24.0 && ur.height() < 150.0);
+            assert!(content_rect.height() > 300.0);
+        }
+    }
+
+    #[test]
+    fn both_drawers_open_simultaneously_stay_compact_at_960x620() {
+        let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        theme::install(&ctx);
+        app.bridge.set_test_state(
+            BridgeStatus::Installed { version: "1.0.0".to_string() },
+            None,
+            true,
+            None,
+        );
+        app.updater
+            .set_test_state(UpdaterState::Available(sample_release_info()), true);
+
+        let (upd_rect, bridge_rect, content_rect) = run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
+        let ur = upd_rect.expect("updater drawer should render");
+        let br = bridge_rect.expect("bridge drawer should render");
+        assert!(ur.height() > 24.0 && ur.height() < 150.0);
+        assert!(br.height() > 24.0 && br.height() < 150.0);
+        assert!(content_rect.height() > 300.0);
+        assert!(ur.bottom() <= br.top() + 1.0, "drawers overlap vertically");
+        assert!(br.bottom() <= content_rect.top() + 1.0, "bridge drawer overlaps content");
+    }
+
+    #[test]
+    fn failed_clipboard_write_leaves_copied_and_next_untouched_and_reports_busy() {
+        let (ctx, mut app, clip) = test_app_with_clip(Map::Eots, Side::Alliance);
+        clip.borrow_mut().fail_write = true;
+
+        assert!(!app.copy(&ctx, 0, true));
+        assert!(!app.session.copied()[0]);
+        assert_eq!(app.session.next_opener_line(), Some(0));
+        assert!(!app.session.is_flashing_any());
+        assert!(app.session.active_last_clipboard().is_none());
+        assert_eq!(
+            app.status_notice.as_ref().map(|(m, err, _)| (m.as_str(), *err)),
+            Some(("Clipboard busy, try again", true))
+        );
+
+        clip.borrow_mut().fail_write = false;
+        assert!(app.copy(&ctx, 0, true));
+        assert!(app.session.copied()[0]);
+        assert_ne!(app.session.next_opener_line(), Some(0));
+        assert!(app.session.is_flashing_any());
+        assert!(app.session.active_last_clipboard().is_some());
+        assert!(app.status_notice.is_none());
+    }
+
+    #[test]
+    fn manual_paste_reports_empty_invalid_and_busy_clipboard_while_watch_stays_quiet() {
+        let (ctx, mut app, clip) = test_app_with_clip(Map::Eots, Side::Alliance);
+        app.clipboard = ClipboardMonitor::with_backend(
+            true,
+            true,
+            Box::new(FakeClipboard(Rc::clone(&clip))),
+        );
+
+        {
+            let mut st = clip.borrow_mut();
+            st.seq = Some(10);
+            st.text = Some("not a blitz export".to_string());
+        }
+        app.poll_auto_watch(&ctx, Instant::now());
+        assert!(app.status_notice.is_none());
+
+        assert!(!app.try_import_clipboard_manual());
+        assert_eq!(
+            app.status_notice.as_ref().map(|(m, err, _)| (m.as_str(), *err)),
+            Some(("No valid Blitz Bridge comp on clipboard", true))
+        );
+
+        clip.borrow_mut().text = None;
+        assert!(!app.try_import_clipboard_manual());
+        assert_eq!(
+            app.status_notice.as_ref().map(|(m, err, _)| (m.as_str(), *err)),
+            Some(("Clipboard is empty — copy a comp from NemBlitzBridge first", true))
+        );
+
+        clip.borrow_mut().fail_read = true;
+        assert!(!app.try_import_clipboard_manual());
+        assert_eq!(
+            app.status_notice.as_ref().map(|(m, err, _)| (m.as_str(), *err)),
+            Some(("Clipboard busy, try again", true))
+        );
+    }
+
+    #[test]
+    fn failed_copy_click_does_not_suppress_immediate_retry_within_500ms() {
+        let (ctx, mut app, clip) = test_app_with_clip(Map::Eots, Side::Alliance);
+        let click_pos = egui::pos2(200.0, 200.0);
+
+        clip.borrow_mut().fail_write = true;
+        assert!(!app.handle_card_click(&ctx, 0, true, Some(click_pos), 10.0));
+        assert!(!app.session.copied()[0]);
+        assert!(app.last_card_click.is_none());
+
+        clip.borrow_mut().fail_write = false;
+        assert!(app.handle_card_click(&ctx, 0, true, Some(click_pos), 10.1));
+        assert!(app.session.copied()[0]);
+        assert!(app.last_card_click.is_some());
+
+        assert!(!app.handle_card_click(&ctx, 0, true, Some(click_pos), 10.2));
+    }
+
+    #[test]
+    fn shift_1_to_4_targets_all_four_custom_quick_calls_even_on_eots() {
+        let (ctx, mut app, clip) = test_app_with_clip(Map::Eots, Side::Alliance);
+        theme::install(&ctx);
+        let long_first = format!("Peel healers {}", "now ".repeat(70)).trim().to_string();
+        app.session.set_custom_quick_for_test(vec![
+            long_first,
+            "Focus enemy FC".to_string(),
+            "Watch stealth".to_string(),
+            "Hold 2 towers".to_string(),
+        ]);
+
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, SETUP_MIN_SIZE)),
+            events: vec![Event::Key {
+                key: Key::Exclamationmark,
+                physical_key: Some(Key::Num1),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::SHIFT,
+            }],
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            let _ = app.render_frame(ui);
+        });
+        out.textures_delta.clear();
+        assert!(
+            clip.borrow()
+                .written
+                .last()
+                .is_some_and(|s| s.starts_with("/bg Peel healers")),
+            "US Shift+1 (logical Exclamationmark, physical Num1) must copy custom call 1"
+        );
+
+        for (slot, expected) in [
+            (1, "/bg Focus enemy FC"),
+            (2, "/bg Watch stealth"),
+            (3, "/bg Hold 2 towers"),
+        ] {
+            let idx = app
+                .session
+                .custom_quick_line_index(slot)
+                .expect("custom slot should resolve");
+            assert!(app.copy(&ctx, idx, true));
+            assert_eq!(clip.borrow().written.last().map(String::as_str), Some(expected));
+        }
+    }
+
+    #[test]
+    fn top_bar_has_no_overlap_at_960px_with_bridge_and_update_pills() {
+        let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        theme::install(&ctx);
+        app.bridge
+            .set_test_state(BridgeStatus::NotInstalled, None, false, None);
+        app.updater
+            .set_test_state(UpdaterState::Available(sample_release_info()), false);
+
+        let _ = run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
+        let gap = app
+            .metrics
+            .top_bar_gap
+            .expect("top bar should record title-to-pill gap");
+        assert!(gap >= 8.0, "top bar pills collided at 960px (gap={gap:.1}px)");
+    }
+
+    #[test]
+    fn wide_two_col_layout_renders_custom_quick_editor_cleanly() {
+        let (ctx, mut app) = test_app(Map::Ab, Side::Alliance);
+        theme::install(&ctx);
+        app.custom_editor_open = true;
+        assert!(app.session.add_custom_quick("Peel healers first").0);
+
+        let (_upd, _bridge, content_rect) = run_setup_frame(&ctx, &mut app, vec2(1600.0, 900.0));
+        assert!(content_rect.width() >= 820.0);
+        assert!(content_rect.height() >= 800.0);
+        assert!(app.metrics.custom_editor_rendered);
+    }
+
+    #[test]
+    fn intel_only_empty_team_ctrl_n_clears_intel_in_render_frame() {
+        let (ctx, mut app) = test_app(Map::Ab, Side::Alliance);
+        theme::install(&ctx);
+        assert!(app.session.clear_team(false).0);
+        assert!(app.session.inc_enemy_stealth(false).0);
+        assert!(app.session.inc_enemy_stealth(false).0);
+        assert!(app.session.can_reset_match());
+
+        let mut input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, SETUP_MIN_SIZE)),
+            ..Default::default()
+        };
+        input.events.push(Event::Key {
+            key: Key::N,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        });
+        let mut out = ctx.run_ui(input, |ui| {
+            let _ = app.render_frame(ui);
+        });
+        out.textures_delta.clear();
+        assert!(!app.session.team().has_enemy_intel());
+        assert!(!app.session.can_reset_match());
+    }
+
+    #[test]
+    fn setup_enemy_strip_layout_fits_without_overflow_at_960x620_including_both_drawers() {
+        let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        theme::install(&ctx);
+        app.session.inc_enemy_stealth(false);
+        app.session.inc_enemy_stealth(false);
+        app.session.inc_enemy_knocks(false);
+        app.session.inc_enemy_knocks(false);
+
+        for both_drawers in [false, true] {
+            if both_drawers {
+                app.bridge.set_test_state(
+                    BridgeStatus::Installed { version: "1.0.0".to_string() },
+                    None,
+                    true,
+                    None,
+                );
+                app.updater
+                    .set_test_state(UpdaterState::Available(sample_release_info()), true);
+            } else {
+                app.bridge
+                    .set_test_state(BridgeStatus::NotInstalled, None, false, None);
+                app.updater.set_test_state(UpdaterState::Idle, false);
+            }
+
+            let (_upd, _br, content_rect) = run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
+            let gap = app.metrics.top_bar_gap.expect("top bar gap");
+            assert!(gap >= 8.0);
+
+            let strip_rect = app.metrics.setup_enemy_strip_rect.expect("enemy strip rect");
+            let team_rect = app.metrics.setup_team_panel_rect.expect("team panel rect");
+            assert!(strip_rect.height() >= 20.0);
+            assert!(
+                strip_rect.left() >= team_rect.left() - 0.5
+                    && strip_rect.right() <= team_rect.right() + 0.5
+            );
+
+            let team_content = app.metrics.setup_team_content_size.expect("team content size");
+            let team_viewport = app.metrics.setup_team_viewport_size.expect("team viewport size");
+            assert!(team_viewport.y > 150.0);
+            assert!(team_content.x <= team_viewport.x + 1.0);
+            assert!(content_rect.height() > 300.0);
+        }
+    }
+
+    #[test]
+    fn enemy_intel_tooltip_lists_threat_labels_counts_and_grouped_specs() {
+        let mut team = Team::new();
+        team.enemy_stealth = 2;
+        team.enemy_knocks = 3;
+        let id = |short: &str| {
+            crate::specs::SPECS
+                .iter()
+                .position(|s| s.short == short)
+                .unwrap() as u8
+        };
+        team.enemy_specs = vec![
+            id("Guardian Druid"),
+            id("Unholy DK"),
+            id("Unholy DK"),
+            id("Frost DK"),
+            id("Fury Warrior"),
+            id("Pres Evoker"),
+            id("Disc Priest"),
+        ];
+        let tip = widgets::format_enemy_intel_tooltip(&team);
+        for expected in [
+            "Mobile FC",
+            "Rot/Cleave",
+            "Melee Rush",
+            "High Sustain",
+            "Tank Lobby",
+            "Stealth: 2",
+            "Knocks: 3",
+            "2x Unholy DK",
+            "Guardian Druid",
+        ] {
+            assert!(tip.contains(expected), "tooltip missing {expected:?}:\n{tip}");
+        }
+    }
+
+    #[test]
+    fn setup_enemy_strip_wraps_five_simultaneous_threat_labels_without_overflow_at_960x620() {
+        let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        theme::install(&ctx);
+        let id = |short: &str| {
+            crate::specs::SPECS
+                .iter()
+                .position(|s| s.short == short)
+                .unwrap() as u8
+        };
+
+        app.session.set_enemy_intel_for_test(
+            2,
+            2,
+            vec![
+                id("Guardian Druid"),
+                id("Pres Evoker"),
+                id("Disc Priest"),
+                id("Unholy DK"),
+                id("Frost DK"),
+                id("Fury Warrior"),
+                id("Arms Warrior"),
+            ],
+        );
+
+        let (_upd, _br, content_rect) = run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
+        assert!(app.metrics.top_bar_gap.expect("top bar gap") >= 8.0);
+        let strip_rect = app.metrics.setup_enemy_strip_rect.expect("enemy strip rect");
+        let team_rect = app.metrics.setup_team_panel_rect.expect("team panel rect");
+        assert!(
+            strip_rect.left() >= team_rect.left() - 0.5
+                && strip_rect.right() <= team_rect.right() + 0.5
+        );
+        assert!(strip_rect.height() > 40.0);
+        let team_content = app.metrics.setup_team_content_size.expect("team content size");
+        let team_viewport = app.metrics.setup_team_viewport_size.expect("team viewport size");
+        assert!(team_content.x <= team_viewport.x + 1.0);
+        assert!(content_rect.height() > 300.0);
+
+        app.session
+            .set_enemy_intel_for_test(2, 2, vec![id("Arms Warrior"), id("Frost Mage")]);
+        let _ = run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
+        let strip_rect_known = app.metrics.setup_enemy_strip_rect.expect("strip rect");
+        assert!(strip_rect_known.height() > 40.0);
+        assert!(strip_rect_known.right() <= team_rect.right() + 0.5);
+    }
+
+    #[test]
+    fn match_view_enemy_intel_bar_zero_height_when_inactive_and_width_aware_overflow_at_420x480() {
+        let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        theme::install(&ctx);
+        app.match_view = true;
+
+        let (_upd, _br, content_rect) = run_setup_frame(&ctx, &mut app, MATCH_MIN_SIZE);
+        assert!(app.metrics.match_enemy_bar_rect.is_none());
+        assert!(app.metrics.match_enemy_bar_text.is_none());
+        let baseline_h = app.metrics.match_card_viewport_h.expect("viewport height");
+        assert!(app.metrics.top_bar_gap.expect("top bar gap") >= 4.0);
+
+        app.session.set_enemy_intel_for_test(2, 3, Vec::new());
+        let (_upd, _br, content_rect_counts) = run_setup_frame(&ctx, &mut app, MATCH_MIN_SIZE);
+        let counts_rect = app.metrics.match_enemy_bar_rect.expect("counts bar rect");
+        let counts_text = app.metrics.match_enemy_bar_text.as_deref().unwrap_or("");
+        assert!(counts_text.contains("2S") && counts_text.contains("3K"));
+        assert!(counts_rect.height() >= 20.0 && counts_rect.height() <= 28.0);
+        assert!(counts_rect.right() <= content_rect_counts.right() + 0.5);
+
+        let id = |short: &str| {
+            crate::specs::SPECS
+                .iter()
+                .position(|s| s.short == short)
+                .unwrap() as u8
+        };
+        app.session.set_enemy_intel_for_test(
+            2,
+            3,
+            vec![
+                id("Guardian Druid"),
+                id("Pres Evoker"),
+                id("Disc Priest"),
+                id("Unholy DK"),
+                id("Frost DK"),
+                id("Fury Warrior"),
+                id("Arms Warrior"),
+            ],
+        );
+        let (_upd, _br, content_rect_5) = run_setup_frame(&ctx, &mut app, MATCH_MIN_SIZE);
+        let bar_rect = app.metrics.match_enemy_bar_rect.expect("5-label bar rect");
+        let bar_text = app.metrics.match_enemy_bar_text.as_deref().unwrap_or("");
+        assert!(bar_text.contains('+'));
+        assert!(
+            bar_rect.width() <= MATCH_MIN_SIZE.x
+                && bar_rect.right() <= content_rect_5.right() + 0.5
+        );
+        assert!(app.metrics.top_bar_gap.expect("top bar gap") >= 4.0);
+        let active_h = app.metrics.match_card_viewport_h.expect("active viewport h");
+        let expected_delta = bar_rect.height() + MATCH_ENEMY_BAR_BOTTOM_GAP;
+        let actual_delta = baseline_h - active_h;
+        assert!((actual_delta - expected_delta).abs() <= 1.0);
+        assert!(active_h >= 150.0);
+
+        assert!(app.session.reset_enemy_intel(true).0);
+        let (_upd, _br, _cr) = run_setup_frame(&ctx, &mut app, MATCH_MIN_SIZE);
+        assert!(app.metrics.match_enemy_bar_rect.is_none());
+        let restored_h = app.metrics.match_card_viewport_h.expect("restored viewport h");
+        assert!((restored_h - baseline_h).abs() < 0.01);
+        let _ = content_rect;
+    }
+
+    #[test]
+    fn match_view_blocks_setup_enemy_intel_and_reset_enemy_undo() {
+        let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        theme::install(&ctx);
+
+        assert!(app.session.inc_enemy_stealth(false).0);
+        assert_eq!(app.session.team().enemy_stealth, 1);
+        app.match_view = true;
+        assert!(!app.session.can_undo(true));
+
+        let send_ctrl_z = |ctx: &egui::Context, app: &mut BlitzApp| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, MATCH_MIN_SIZE)),
+                ..Default::default()
+            };
+            input.events.push(Event::Key {
+                key: Key::Z,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            });
+            let mut out = ctx.run_ui(input, |ui| {
+                let _ = app.render_frame(ui);
+            });
+            out.textures_delta.clear();
+        };
+
+        send_ctrl_z(&ctx, &mut app);
+        assert_eq!(app.session.team().enemy_stealth, 1);
+
+        app.match_view = false;
+        assert!(app.session.reset_enemy_intel(false).0);
+        assert_eq!(app.session.team().enemy_stealth, 0);
+        app.match_view = true;
+        assert!(!app.session.can_undo(true));
+        send_ctrl_z(&ctx, &mut app);
+        assert_eq!(app.session.team().enemy_stealth, 0);
+    }
+}

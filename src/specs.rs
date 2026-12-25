@@ -215,4 +215,104 @@ impl Spec {
     pub fn button(&self) -> &'static str {
         self.short.split(' ').next().unwrap_or(self.short)
     }
+
+    /// T4 enemy rot/cleave deathball specs (used by `Team::enemy_summary`).
+    /// Includes Devourer DH (1480); excludes Demo Lock (266) and Fire Mage (63).
+    pub fn is_enemy_rot_cleave(&self) -> bool {
+        matches!(
+            self.wow_spec_id,
+            252 | 251 | 265 | 267 | 258 | 102 | 262 | 1467 | 1480 | 72
+        )
+    }
+
+    /// Silvershard Mines Lava rot/cleave specs kept on the main 5v5 Lava fight rather than
+    /// pulled to the mid off-cart by `knock_key`. Distinct from `is_enemy_rot_cleave`:
+    /// includes Demo Lock (266) and Fire Mage (63); excludes Devourer DH (1480).
+    pub fn is_ssm_lava_rot_cleave(&self) -> bool {
+        matches!(
+            self.wow_spec_id,
+            251 | 252 | 258 | 262 | 265 | 266 | 267 | 1467 | 72 | 63
+        )
+    }
+
+    /// Balance Druid — premier Silvershard Mines Lava DPS.
+    pub fn is_balance_druid(&self) -> bool {
+        self.wow_spec_id == 102
+    }
+
+    /// Mistweaver Monk — top tie-breaker for no-tank flag carrying.
+    pub fn is_mistweaver(&self) -> bool {
+        self.wow_spec_id == 270
+    }
+
+    /// T3 mobile tank flag carriers (Guardian Druid, Prot Warrior, Brewmaster Monk, Veng DH).
+    pub fn is_mobile_tank_fc(&self) -> bool {
+        matches!(self.wow_spec_id, 104 | 73 | 268 | 581)
+    }
+
+    /// T3/T7 mobile healer flag carriers (Preservation Evoker, Mistweaver Monk).
+    pub fn is_mobile_healer_fc(&self) -> bool {
+        matches!(self.wow_spec_id, 1468 | 270)
+    }
+
+    /// T7 Priest healers (Discipline, Holy) paired with a mobile healer for High Sustain.
+    pub fn is_priest_healer(&self) -> bool {
+        matches!(self.wow_spec_id, 256 | 257)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn enemy_rot_cleave_and_ssm_lava_rot_cleave_preserve_exact_distinct_sets() {
+        let enemy_rot: BTreeSet<u16> = SPECS
+            .iter()
+            .filter(|s| s.is_enemy_rot_cleave())
+            .map(|s| s.wow_spec_id)
+            .collect();
+        let expected_enemy_rot: BTreeSet<u16> =
+            [72, 102, 251, 252, 258, 262, 265, 267, 1467, 1480].into();
+        assert_eq!(enemy_rot, expected_enemy_rot);
+
+        let lava_rot: BTreeSet<u16> = SPECS
+            .iter()
+            .filter(|s| s.is_ssm_lava_rot_cleave())
+            .map(|s| s.wow_spec_id)
+            .collect();
+        let expected_lava_rot: BTreeSet<u16> =
+            [63, 72, 251, 252, 258, 262, 265, 266, 267, 1467].into();
+        assert_eq!(lava_rot, expected_lava_rot);
+
+        // Explicitly confirm the intentional differences remain distinct.
+        assert!(enemy_rot.contains(&1480) && !lava_rot.contains(&1480));
+        assert!(lava_rot.contains(&266) && !enemy_rot.contains(&266));
+        assert!(lava_rot.contains(&63) && !enemy_rot.contains(&63));
+    }
+
+    #[test]
+    fn mobile_fc_and_sustain_spec_traits_match_expected_ids() {
+        let mobile_tanks: BTreeSet<u16> = SPECS
+            .iter()
+            .filter(|s| s.is_mobile_tank_fc())
+            .map(|s| s.wow_spec_id)
+            .collect();
+        assert_eq!(mobile_tanks, [73, 104, 268, 581].into());
+
+        let mobile_healers: BTreeSet<u16> = SPECS
+            .iter()
+            .filter(|s| s.is_mobile_healer_fc())
+            .map(|s| s.wow_spec_id)
+            .collect();
+        assert_eq!(mobile_healers, [270, 1468].into());
+
+        let priest_healers: BTreeSet<u16> = SPECS
+            .iter()
+            .filter(|s| s.is_priest_healer())
+            .map(|s| s.wow_spec_id)
+            .collect();
+        assert_eq!(priest_healers, [256, 257].into());
+    }
 }

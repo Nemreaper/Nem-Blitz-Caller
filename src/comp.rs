@@ -145,9 +145,9 @@ impl Team {
             let spec_id = self.ids[i];
             let mut in_named: Vec<&str> = Vec::new();
             let mut in_total = 0usize;
-            for k in i..self.len() {
+            for (k, slot_checked) in checked.iter_mut().enumerate().take(self.len()).skip(i) {
                 if self.ids[k] == spec_id {
-                    checked[k] = true;
+                    *slot_checked = true;
                     in_total += 1;
                     if let Some(nm) = self.name(k) {
                         in_named.push(nm);
@@ -242,19 +242,16 @@ impl Team {
                 Role::Melee => es.melee += 1,
                 Role::Ranged => es.ranged += 1,
             }
-            if matches!(
-                s.wow_spec_id,
-                252 | 251 | 265 | 267 | 258 | 102 | 262 | 1467 | 1480 | 72
-            ) {
+            if s.is_enemy_rot_cleave() {
                 es.rot_cleave += 1;
             }
-            if matches!(s.wow_spec_id, 104 | 73 | 268 | 581) {
+            if s.is_mobile_tank_fc() {
                 has_mobile_tank = true;
             }
-            if matches!(s.wow_spec_id, 1468 | 270) {
+            if s.is_mobile_healer_fc() {
                 has_mobile_healer = true;
             }
-            if matches!(s.wow_spec_id, 256 | 257) {
+            if s.is_priest_healer() {
                 has_priest_healer = true;
             }
         }
@@ -483,11 +480,6 @@ impl<'a> Picker<'a> {
     /// Unused slots, in team order.
     pub fn rest(&self) -> Vec<usize> {
         (0..self.team.len()).filter(|&i| !self.used[i]).collect()
-    }
-
-    #[allow(dead_code)]
-    pub fn rest_where(&self, f: impl Fn(&Spec) -> bool) -> Vec<usize> {
-        self.rest().into_iter().filter(|&i| f(self.team.spec(i))).collect()
     }
 }
 

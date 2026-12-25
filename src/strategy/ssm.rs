@@ -28,30 +28,12 @@ pub fn plan(_side: Side, team: &Team) -> MapPlan {
     }
 }
 
-/// Rot, cleave, and slow caster specs that belong in the main 5v5 Lava fight rather than
-/// being pulled to the mid off-cart by `knock_key`.
-fn is_lava_rot_cleave(s: &Spec) -> bool {
-    matches!(
-        s.wow_spec_id,
-        251  // Frost DK
-        | 252 // Unholy DK
-        | 258 // Shadow Priest
-        | 262 // Ele Shaman
-        | 265 // Aff Lock
-        | 266 // Demo Lock
-        | 267 // Destro Lock
-        | 1467 // Dev Evoker
-        | 72  // Fury Warrior
-        | 63  // Fire Mage
-    )
-}
-
 /// Off-cart mid DPS priority: mobile peelers/duelists go mid, Lava rot/cleave specs stay
 /// on Lava unless needed, and Balance Druid stays on Lava whenever any alternate DPS exists.
 fn mid_dps_key(s: &Spec) -> i32 {
-    let lava_penalty = if s.wow_spec_id == 102 {
+    let lava_penalty = if s.is_balance_druid() {
         -100 // Balance Druid is premier Lava DPS; never pull off Lava if another DPS exists
-    } else if is_lava_rot_cleave(s) {
+    } else if s.is_ssm_lava_rot_cleave() {
         -25
     } else {
         0
