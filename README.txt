@@ -30,7 +30,7 @@ HOTKEYS
 - Ctrl + N      : New match (keeps pinned My spec)
 - Ctrl + V      : Paste NBC1 comp string from NemBlitzBridge
 - Ctrl + Z      : Undo last roster / enemy intel / map / side / prefix / match action
-- Ctrl + / - / 0: Adjust text zoom (saved automatically)
+- Ctrl + + / - / 0: Adjust text zoom (saved automatically)
 
 OPTIONAL AUTO-FILL ADDON (NemBlitzBridge)
 -----------------------------------------
@@ -40,7 +40,7 @@ To auto-fill map, faction, all 8 teammate specs/names, and enemy stealth/knock w
    - Manual fallback: copy the bundled "NemBlitzBridge" folder into:
      World of Warcraft\_retail_\Interface\AddOns\NemBlitzBridge
 2. In a Blitz starting room (before gates open), NemBlitzBridge pops a copy box automatically
-   (or type /nbc anytime; /nbc test previews it outside a BG).
+   (or type /nbc or /blitz anytime; /nbc test previews it outside a BG).
 3. Press Ctrl+C in WoW. With "Watch: ON" in Nem: Blitz Caller, the app auto-imports
    map + faction + all 8 specs immediately (or click "Paste comp" / Ctrl+V).
 

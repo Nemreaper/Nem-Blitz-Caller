@@ -73,7 +73,7 @@ To auto-fill map, faction, all 8 teammate specs/names, and enemy stealth/knock w
 
 1. In Nem: Blitz Caller's Setup view, click **Install addon** (or **Browse WoW folder…** if auto-detect misses your install), then type `/reload` if WoW is already open.
    - Manual fallback: extract `NemBlitzBridge-120107.zip` (or copy `addon/NemBlitzBridge`) into `World of Warcraft/_retail_/Interface/AddOns/NemBlitzBridge`.
-2. In a Blitz starting room (before gates open), NemBlitzBridge pops a copy box automatically (or type `/nbc` anytime; `/nbc test` previews it outside a BG).
+2. In a Blitz starting room (before gates open), NemBlitzBridge pops a copy box automatically (or type `/nbc` or `/blitz` anytime; `/nbc test` previews it outside a BG).
 3. Copy the string in WoW (`Ctrl + C` / `Cmd + C`). With **Watch: ON** in Nem: Blitz Caller, the app auto-imports map, faction, and all 8 specs immediately (or click **Paste comp** / `Ctrl + V` / `Cmd + V`).
 
 Settings are saved to `%LOCALAPPDATA%\NemBlitzCaller\prefs.txt` on Windows and `~/Library/Application Support/NemBlitzCaller/prefs.txt` on macOS.
@@ -84,7 +84,7 @@ Settings are saved to `%LOCALAPPDATA%\NemBlitzCaller\prefs.txt` on Windows and `
 - [Nem: DPS Alerts](https://github.com/Nemreaper/NemDpsAlerts) · [Nem: Tank Alerts](https://github.com/Nemreaper/NemTankAlerts) · [Nem: Healer Alerts](https://github.com/Nemreaper/NemHealerAlerts) · [Nem: Pet Alerts](https://github.com/Nemreaper/NemPetAlerts) · [Nem: UI Swap](https://github.com/Nemreaper/NemUISwap)
 
 **WoW Tools & Guides:**
-- [Nem WoW Keybinds](https://github.com/Nemreaper/Nem-WoW-Keybinds) · [Nem Sim Coach](https://github.com/Nemreaper/Nem-Sim-Coach) · [Nem PvP Coach](https://github.com/Nemreaper/Nem-PvP-Coach) · [Nem: Blitz Caller](https://github.com/Nemreaper/Nem-Blitz-Caller)
+- [Nem WoW Keybinds](https://github.com/Nemreaper/Nem-WoW-Keybinds) · [Nem WoW Forever Keybinds](https://github.com/Nemreaper/Nem-WoW-Forever-Keybinds) · [Nem Sim Coach](https://github.com/Nemreaper/Nem-Sim-Coach) · [Nem PvP Coach](https://github.com/Nemreaper/Nem-PvP-Coach) · [Nem: Blitz Caller](https://github.com/Nemreaper/Nem-Blitz-Caller)
 
 **Editor Themes & Orca Plugins:**
 - [Nem Obsidian for Orca](https://github.com/Nemreaper/Nem-Obsidian-Orca) · [Nem Obsidian for VS Code](https://github.com/Nemreaper/Nem-Obsidian-VSCode) · [Nem Voice for Orca](https://github.com/Nemreaper/Nem-Orca-Voice-Plugin)
