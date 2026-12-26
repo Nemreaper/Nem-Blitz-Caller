@@ -2,6 +2,16 @@
 
 All notable changes to **Nem: Blitz Caller** are documented in this file.
 
+## [1.0.0] - 2026-12-26
+
+### In-App Self-Updater
+- **SHA-256 Verified In-App Updates:** Added an in-app self-updater that downloads release packages and verifies their SHA-256 checksums against `SHA256SUMS.txt` before staging.
+- **Setup-Only Install, Rollback & Startup Cleanup:** Scoped install prompts to Setup view with a clean prompt-to-close replacement flow, automatic rollback if verification or binary replacement fails, and automatic startup cleanup of temporary staging and backup files.
+
+### Per-User Windows Installer (`Setup.exe`)
+- **Zero-UAC Inno Setup 6 Installer:** Added a per-user Windows `Setup.exe` installer (`%LOCALAPPDATA%\Programs\Nem Blitz Caller\`) with Start Menu and optional Desktop shortcuts, clean uninstall that preserves user settings in `%LOCALAPPDATA%\NemBlitzCaller` by default, and full compatibility with in-app self-updates.
+- **Packaging & Documentation:** Updated `package_release.ps1`, `.github/workflows/release.yml`, `README.md`, and shipped `README.txt` to build and document the Windows `Setup.exe` installer, portable ZIP, and standalone `NemBlitzBridge` addon archive.
+
 ## [0.9.2] - 2026-12-25
 
 ### NemBlitzBridge & Packaging

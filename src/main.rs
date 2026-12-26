@@ -6,6 +6,7 @@ mod bridge_installer;
 mod clipboard;
 mod platform;
 mod prefs;
+mod self_update;
 mod session;
 mod theme;
 mod ui;

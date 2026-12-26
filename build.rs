@@ -6,6 +6,7 @@ fn main() {
     {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/icon.ico");
+        res.set("CompanyName", "Nemreaper");
         res.set("ProductName", "Nem: Blitz Caller");
         res.set("FileDescription", "Nem: Blitz Caller");
         res.compile()

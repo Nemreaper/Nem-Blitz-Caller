@@ -1,6 +1,7 @@
 param(
     [switch]$SkipTests,
-    [string]$Version
+    [string]$Version,
+    [switch]$RequireInstaller
 )
 
 $ErrorActionPreference = "Stop"
@@ -23,6 +24,10 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
 $Version = $Version.Trim() -creplace '\Av', ''
 if ($Version -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?\z') {
     throw "Invalid version '$Version': expected 3-component ASCII SemVer (e.g. 0.8.0 or 0.8.0-rc.1)."
+}
+$PlistVersion = $Version -creplace '[-+].*\z', ''
+if ($PlistVersion -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z') {
+    throw "Invalid numeric version '$PlistVersion' derived from '$Version'."
 }
 
 Push-Location $Root
@@ -108,6 +113,53 @@ try {
     $AddonZip = Join-Path $Dist "NemBlitzBridge-$InterfaceVersion.zip"
     if (Test-Path $AddonZip) { Remove-Item -Force $AddonZip }
     Compress-Archive -Path (Join-Path $Root "addon\NemBlitzBridge") -DestinationPath $AddonZip -CompressionLevel Optimal
+
+    # 3. Per-user Windows Inno Setup installer (NemBlitzCaller.exe + README.txt only)
+    $IsccCmd = Get-Command iscc -ErrorAction SilentlyContinue
+    $IsccPath = $null
+    if ($IsccCmd -and -not [string]::IsNullOrWhiteSpace($IsccCmd.Source) -and (Test-Path $IsccCmd.Source)) {
+        $IsccPath = $IsccCmd.Source
+    } else {
+        $IsccCandidates = @(
+            (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"),
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe"
+        )
+        foreach ($Candidate in $IsccCandidates) {
+            if (-not [string]::IsNullOrWhiteSpace($Candidate) -and (Test-Path $Candidate)) {
+                $IsccPath = $Candidate
+                break
+            }
+        }
+    }
+
+    if (-not $IsccPath) {
+        if ($RequireInstaller) {
+            throw "ISCC.exe not found (Inno Setup 6 >= 6.3 required when -RequireInstaller is set)."
+        }
+        Write-Warning "ISCC.exe not found; skipping Windows Setup.exe installer build (install Inno Setup 6 or pass -RequireInstaller in CI)."
+    } else {
+        Write-Host "Building Windows Inno Setup installer via $IsccPath..." -ForegroundColor Cyan
+        $InstallerStage = Join-Path $Stage "Installer"
+        New-Item -ItemType Directory -Force -Path $InstallerStage | Out-Null
+        Copy-Item -Force $ReleaseExe $InstallerStage
+        Copy-Item -Force (Join-Path $Root "README.txt") $InstallerStage
+
+        $AbsSourceDir = [System.IO.Path]::GetFullPath($InstallerStage)
+        $AbsOutputDir = [System.IO.Path]::GetFullPath($Dist)
+        $IssPath = [System.IO.Path]::GetFullPath((Join-Path $Root "Installer\Nem-Blitz-Caller.iss"))
+        $AppVerNumeric = "$PlistVersion.0"
+        $SetupExe = Join-Path $AbsOutputDir "NemBlitzCaller-v$Version-windows-x64-setup.exe"
+        if (Test-Path $SetupExe) { Remove-Item -Force $SetupExe }
+
+        & $IsccPath "/DAppVersion=$Version" "/DAppVerNumeric=$AppVerNumeric" "/DSourceDir=$AbsSourceDir" "/DOutputDir=$AbsOutputDir" $IssPath
+        if ($LASTEXITCODE -ne 0) {
+            throw "ISCC.exe failed with exit code $LASTEXITCODE"
+        }
+        if (-not (Test-Path $SetupExe) -or ((Get-Item $SetupExe).Length -le 0)) {
+            throw "Expected installer artifact not found or empty: $SetupExe"
+        }
+    }
 
     Remove-Item -Recurse -Force $Stage
 

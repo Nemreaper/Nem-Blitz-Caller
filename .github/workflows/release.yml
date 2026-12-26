@@ -306,12 +306,47 @@ jobs:
           python -m pip install --no-cache-dir "lupa==2.9"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Test, build, and package Windows + NemBlitzBridge zips
+      - name: Ensure Inno Setup 6 (ISCC.exe)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          function Find-Iscc {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd -and -not [string]::IsNullOrWhiteSpace($cmd.Source) -and (Test-Path $cmd.Source)) {
+              return $cmd.Source
+            }
+            $candidates = @(
+              (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"),
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe"
+            )
+            foreach ($path in $candidates) {
+              if (-not [string]::IsNullOrWhiteSpace($path) -and (Test-Path $path)) {
+                return $path
+              }
+            }
+            return $null
+          }
+
+          $iscc = Find-Iscc
+          if (-not $iscc) {
+            Write-Host "ISCC.exe not found; installing Inno Setup 6.7.1 via Chocolatey..."
+            choco install innosetup --version=6.7.1 --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $iscc = Find-Iscc
+          }
+          if (-not $iscc) {
+            throw "ISCC.exe still not found after Inno Setup installation."
+          }
+          Write-Host "Using ISCC.exe at $iscc"
+
+      - name: Test, build, and package Windows + NemBlitzBridge zips and installer
         shell: pwsh
         env:
           NBC_REQUIRE_LUA51: "1"
         run: |
-          .\package_release.ps1
+          $ErrorActionPreference = "Stop"
+          .\package_release.ps1 -RequireInstaller
           python tests/run_bridge_addon_tests.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -321,6 +356,7 @@ jobs:
           name: windows-and-bridge
           path: |
             dist/NemBlitzCaller-v${{ env.VERSION }}-windows-x64.zip
+            dist/NemBlitzCaller-v${{ env.VERSION }}-windows-x64-setup.exe
             dist/NemBlitzBridge-*.zip
           if-no-files-found: error
 
@@ -350,27 +386,42 @@ jobs:
           rm -f SHA256SUMS.txt
           shopt -s nullglob
           ZIPS=( *.zip )
+          EXES=( *.exe )
           if [ "${#ZIPS[@]}" -ne 3 ]; then
             echo "::error::Expected 3 release ZIPs in release-assets/, found ${#ZIPS[@]}: ${ZIPS[*]}" >&2
             exit 1
           fi
-          if [ ! -f "NemBlitzCaller-v${VERSION}-macOS-Universal.zip" ]; then
-            echo "::error::Missing NemBlitzCaller-v${VERSION}-macOS-Universal.zip" >&2
+          if [ "${#EXES[@]}" -ne 1 ]; then
+            echo "::error::Expected 1 release installer EXE in release-assets/, found ${#EXES[@]}: ${EXES[*]}" >&2
             exit 1
           fi
-          if [ ! -f "NemBlitzCaller-v${VERSION}-windows-x64.zip" ]; then
-            echo "::error::Missing NemBlitzCaller-v${VERSION}-windows-x64.zip" >&2
+          if [ ! -s "NemBlitzCaller-v${VERSION}-macOS-Universal.zip" ]; then
+            echo "::error::Missing or empty NemBlitzCaller-v${VERSION}-macOS-Universal.zip" >&2
+            exit 1
+          fi
+          if [ ! -s "NemBlitzCaller-v${VERSION}-windows-x64.zip" ]; then
+            echo "::error::Missing or empty NemBlitzCaller-v${VERSION}-windows-x64.zip" >&2
+            exit 1
+          fi
+          if [ ! -s "NemBlitzCaller-v${VERSION}-windows-x64-setup.exe" ]; then
+            echo "::error::Missing or empty NemBlitzCaller-v${VERSION}-windows-x64-setup.exe" >&2
             exit 1
           fi
           BRIDGE_ZIPS=( NemBlitzBridge-*.zip )
-          if [ "${#BRIDGE_ZIPS[@]}" -ne 1 ]; then
-            echo "::error::Expected 1 NemBlitzBridge-*.zip, found ${#BRIDGE_ZIPS[@]}" >&2
+          if [ "${#BRIDGE_ZIPS[@]}" -ne 1 ] || [ ! -s "${BRIDGE_ZIPS[0]}" ]; then
+            echo "::error::Expected 1 non-empty NemBlitzBridge-*.zip, found ${#BRIDGE_ZIPS[@]}" >&2
             exit 1
           fi
-          mapfile -t SORTED_ZIPS < <(printf '%s\n' "${ZIPS[@]}" | sort)
-          sha256sum "${SORTED_ZIPS[@]}" > SHA256SUMS.txt
-          if [ ! -s SHA256SUMS.txt ] || [ "$(wc -l < SHA256SUMS.txt)" -ne 3 ]; then
+          ASSETS=( "${ZIPS[@]}" "${EXES[@]}" )
+          mapfile -t SORTED_ASSETS < <(printf '%s\n' "${ASSETS[@]}" | sort)
+          sha256sum "${SORTED_ASSETS[@]}" > SHA256SUMS.txt
+          if [ ! -s SHA256SUMS.txt ] || [ "$(wc -l < SHA256SUMS.txt)" -ne 4 ]; then
             echo "::error::SHA256SUMS.txt generation failed or incomplete" >&2
+            exit 1
+          fi
+          if grep -Evq '^[0-9a-f]{64}  [^/]+\.(zip|exe)$' SHA256SUMS.txt; then
+            echo "::error::Unexpected line format in SHA256SUMS.txt" >&2
+            cat SHA256SUMS.txt >&2
             exit 1
           fi
           sha256sum -c SHA256SUMS.txt

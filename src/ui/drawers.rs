@@ -6,11 +6,12 @@ use eframe::egui::{
 };
 
 use crate::bridge_installer::{self, BridgeNotice, BridgeStatus};
+use crate::self_update::InstallCapability;
 use crate::theme::{
-    self, ACCENT, ACCENT_DIM, BORDER, CARD, GREEN, HORDE, TEXT, TEXT_DIM, TEXT_WEAK, font,
+    self, ACCENT, ACCENT_DIM, BG_SIDE, BORDER, CARD, GREEN, HORDE, TEXT, TEXT_DIM, TEXT_WEAK, font,
     font_bold, mix,
 };
-use crate::updater::{self, CURRENT_VERSION, UpdaterState};
+use crate::updater::{self, CURRENT_VERSION, ErrorRetry, UpdaterState};
 
 use super::BlitzApp;
 use super::widgets::{
@@ -186,6 +187,34 @@ impl BlitzApp {
                                     .color(ACCENT),
                             );
                         }
+                        UpdaterState::Downloading { info, .. } => {
+                            ui.label(
+                                egui::RichText::new(format!("Downloading v{}…", info.version))
+                                    .font(font(11.5))
+                                    .color(ACCENT),
+                            );
+                        }
+                        UpdaterState::Verifying { .. } => {
+                            ui.label(
+                                egui::RichText::new("Verifying SHA-256 checksum…")
+                                    .font(font(11.5))
+                                    .color(TEXT_WEAK),
+                            );
+                        }
+                        UpdaterState::ReadyToInstall { info, .. } => {
+                            ui.label(
+                                egui::RichText::new(format!("Version v{} is ready to install.", info.version))
+                                    .font(font(11.5))
+                                    .color(GREEN),
+                            );
+                        }
+                        UpdaterState::Installing { .. } => {
+                            ui.label(
+                                egui::RichText::new("Installing update and restarting…")
+                                    .font(font(11.5))
+                                    .color(ACCENT),
+                            );
+                        }
                         _ => {}
                     }
 
@@ -224,6 +253,7 @@ impl BlitzApp {
 
                 match state {
                     UpdaterState::Available(info) => {
+                        let capability = self.updater.capability();
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             ui.label(
@@ -250,10 +280,32 @@ impl BlitzApp {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.spacing_mut().item_spacing.x = 8.0;
-                                let cta = update_primary_button(ui, "Download on GitHub");
-                                if cta.clicked() {
-                                    clear_focus(ui, cta.id);
-                                    updater::open_url_in_browser(&info.release_url);
+                                match &capability {
+                                    InstallCapability::Supported => {
+                                        let dl_btn = update_primary_button(ui, "Download update");
+                                        if dl_btn.clicked() {
+                                            clear_focus(ui, dl_btn.id);
+                                            let wake_ctx = ui.ctx().clone();
+                                            self.updater.start_download(info.clone(), move || {
+                                                wake_ctx.request_repaint()
+                                            });
+                                        }
+
+                                        let gh_btn =
+                                            bridge_secondary_button(ui, "Download on GitHub");
+                                        if gh_btn.clicked() {
+                                            clear_focus(ui, gh_btn.id);
+                                            updater::open_url_in_browser(&info.release_url);
+                                        }
+                                    }
+                                    InstallCapability::ReadOnly(_)
+                                    | InstallCapability::Unsupported(_) => {
+                                        let cta = update_primary_button(ui, "Download on GitHub");
+                                        if cta.clicked() {
+                                            clear_focus(ui, cta.id);
+                                            updater::open_url_in_browser(&info.release_url);
+                                        }
+                                    }
                                 }
 
                                 let notes = update_link_button(ui, "Release notes");
@@ -262,7 +314,14 @@ impl BlitzApp {
                                     updater::open_url_in_browser(&info.release_url);
                                 }
 
-                                if let Some(summary) = &info.summary {
+                                let sub_text = match &capability {
+                                    InstallCapability::Supported => info.summary.as_deref(),
+                                    InstallCapability::ReadOnly(reason)
+                                    | InstallCapability::Unsupported(reason) => {
+                                        Some(reason.as_str())
+                                    }
+                                };
+                                if let Some(summary) = sub_text {
                                     let avail_w = (ui.available_width() - 4.0).max(0.0);
                                     if avail_w > 60.0 {
                                         let (rect, resp) = ui.allocate_exact_size(
@@ -270,7 +329,7 @@ impl BlitzApp {
                                             Sense::hover(),
                                         );
                                         let mut job = LayoutJob::single_section(
-                                            summary.clone(),
+                                            summary.to_string(),
                                             egui::TextFormat::simple(font(12.0), TEXT_WEAK),
                                         );
                                         job.wrap.max_width = avail_w;
@@ -291,9 +350,135 @@ impl BlitzApp {
                             });
                         });
                     }
+                    UpdaterState::Downloading { info, progress } => {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Downloading version v{}...",
+                                    info.version
+                                ))
+                                .font(font_bold(13.0))
+                                .color(TEXT),
+                            );
+                            version_transition_chip(ui, CURRENT_VERSION, &info.version);
+
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let cancel_btn = bridge_secondary_button(ui, "Cancel");
+                                if cancel_btn.clicked() {
+                                    clear_focus(ui, cancel_btn.id);
+                                    self.updater.cancel_download();
+                                }
+                            });
+                        });
+
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            let label_text = progress.format_label();
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(
+                                    egui::RichText::new(label_text)
+                                        .font(FontId::new(11.5, FontFamily::Monospace))
+                                        .color(TEXT_WEAK),
+                                );
+                                let bar_w = (ui.available_width() - 4.0).max(60.0);
+                                let (rect, _) =
+                                    ui.allocate_exact_size(vec2(bar_w, 10.0), Sense::hover());
+                                let p = ui.painter();
+                                let r = CornerRadius::same(4);
+                                p.rect_filled(rect, r, BG_SIDE);
+                                p.rect_stroke(
+                                    rect,
+                                    r,
+                                    Stroke::new(1.0, BORDER),
+                                    egui::StrokeKind::Inside,
+                                );
+                                if let Some(frac) = progress.fraction() {
+                                    let fill_w = (rect.width() * frac).max(if frac > 0.0 {
+                                        6.0
+                                    } else {
+                                        0.0
+                                    });
+                                    let fill_rect = egui::Rect::from_min_size(
+                                        rect.min,
+                                        vec2(fill_w, rect.height()),
+                                    );
+                                    p.rect_filled(fill_rect, r, ACCENT);
+                                } else {
+                                    // Indeterminate sweep when Content-Length is absent.
+                                    let t = (ui.ctx().input(|i| i.time) * 0.7) % 1.0;
+                                    let seg_w = rect.width() * 0.28;
+                                    let seg_x = rect.left() + (rect.width() - seg_w) * (t as f32);
+                                    let seg_rect = egui::Rect::from_min_size(
+                                        egui::pos2(seg_x, rect.top()),
+                                        vec2(seg_w, rect.height()),
+                                    );
+                                    p.rect_filled(seg_rect, r, ACCENT_DIM);
+                                }
+                            });
+                        });
+                    }
+                    UpdaterState::Verifying { info } => {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.label(
+                                egui::RichText::new("Verifying SHA-256 checksum...")
+                                    .font(font_bold(13.0))
+                                    .color(TEXT),
+                            );
+                            version_transition_chip(ui, CURRENT_VERSION, &info.version);
+                        });
+                    }
+                    UpdaterState::ReadyToInstall { info, .. } => {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            status_dot(ui, GREEN);
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Version v{} is downloaded and verified (SHA-256). Close and restart Nem: Blitz Caller to install?",
+                                    info.version
+                                ))
+                                .font(font_bold(12.5))
+                                .color(TEXT),
+                            );
+                        });
+
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            version_transition_chip(ui, CURRENT_VERSION, &info.version);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                let install_btn =
+                                    update_primary_button(ui, "Close & Install Now");
+                                if install_btn.clicked() {
+                                    clear_focus(ui, install_btn.id);
+                                    let ctx = ui.ctx().clone();
+                                    let _ = self.execute_staged_update(&ctx);
+                                }
+
+                                let later_btn = bridge_secondary_button(ui, "Later");
+                                if later_btn.clicked() {
+                                    clear_focus(ui, later_btn.id);
+                                    self.updater.defer_install();
+                                }
+                            });
+                        });
+                    }
+                    UpdaterState::Installing { info } => {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.label(
+                                egui::RichText::new("Installing update and restarting...")
+                                    .font(font_bold(13.0))
+                                    .color(ACCENT),
+                            );
+                            version_transition_chip(ui, CURRENT_VERSION, &info.version);
+                        });
+                    }
                     UpdaterState::Error {
                         message,
                         release_url,
+                        retry,
                     } => {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
@@ -305,23 +490,44 @@ impl BlitzApp {
                                     self.updater.dismiss_drawer();
                                 }
 
-                                let gh_btn = bridge_secondary_button(ui, "Open GitHub Release");
+                                let gh_btn = bridge_secondary_button(ui, "Download on GitHub");
                                 if gh_btn.clicked() {
                                     clear_focus(ui, gh_btn.id);
                                     updater::open_url_in_browser(&release_url);
                                 }
 
-                                let retry_btn = bridge_secondary_button(ui, "Retry");
-                                if retry_btn.clicked() {
-                                    clear_focus(ui, retry_btn.id);
-                                    let wake_ctx = ui.ctx().clone();
-                                    self.updater
-                                        .start_check(true, move || wake_ctx.request_repaint());
+                                match retry {
+                                    ErrorRetry::None => {}
+                                    ErrorRetry::Check => {
+                                        let retry_btn = bridge_secondary_button(ui, "Retry");
+                                        if retry_btn.clicked() {
+                                            clear_focus(ui, retry_btn.id);
+                                            let wake_ctx = ui.ctx().clone();
+                                            self.updater.start_check(true, move || {
+                                                wake_ctx.request_repaint()
+                                            });
+                                        }
+                                    }
+                                    ErrorRetry::Download(info) => {
+                                        let retry_btn = bridge_secondary_button(ui, "Retry");
+                                        if retry_btn.clicked() {
+                                            clear_focus(ui, retry_btn.id);
+                                            let wake_ctx = ui.ctx().clone();
+                                            self.updater.start_download(info, move || {
+                                                wake_ctx.request_repaint()
+                                            });
+                                        }
+                                    }
                                 }
 
                                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                    ui.label(
-                                        egui::RichText::new(&message).font(font(12.5)).color(TEXT),
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&message)
+                                                .font(font(12.0))
+                                                .color(TEXT),
+                                        )
+                                        .wrap(),
                                     );
                                 });
                             });

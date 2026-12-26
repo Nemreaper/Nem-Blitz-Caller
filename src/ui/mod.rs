@@ -165,6 +165,12 @@ impl BlitzApp {
         };
         let mut updater = UpdaterController::new();
         if persist_prefs {
+            #[cfg(not(test))]
+            if let Some(data_dir) = crate::platform::app_data_dir() {
+                crate::self_update::spawn_startup_cleanup(
+                    crate::updater::blitz_self_update_config(data_dir),
+                );
+            }
             let upd_wake_ctx = cc.egui_ctx.clone();
             updater.start_check(false, move || upd_wake_ctx.request_repaint());
         }
@@ -222,6 +228,68 @@ impl BlitzApp {
     pub(super) fn save_prefs(&mut self) {
         let prefs = self.current_prefs();
         self.prefs_store.save(&prefs);
+    }
+
+    /// Executes **Close & Install Now** synchronously on the UI thread in locked order (SU-F3):
+    /// Setup-view guard + `install_in_progress` latch -> flush pending match-size prefs ->
+    /// re-hash + swap + spawn -> `ViewportCommand::Close` (clearing latch on any failure).
+    pub(super) fn execute_staged_update(&mut self, ctx: &egui::Context) -> bool {
+        let Some(data_dir) = crate::platform::app_data_dir() else {
+            return false;
+        };
+        let config = crate::updater::blitz_self_update_config(data_dir);
+        let cwd = std::env::current_dir().ok();
+        let files = crate::self_update::RealFileOps;
+        let extractor = crate::self_update::RealExtractor;
+        let launcher = crate::self_update::RealLauncher;
+        self.execute_staged_update_with(
+            ctx,
+            &config,
+            crate::self_update::TargetPlatform::current(),
+            std::process::id(),
+            cwd.as_deref(),
+            crate::self_update::RetryPolicy::production_swap(),
+            &files,
+            &extractor,
+            &launcher,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn execute_staged_update_with(
+        &mut self,
+        ctx: &egui::Context,
+        config: &crate::self_update::SelfUpdateConfig,
+        platform: crate::self_update::TargetPlatform,
+        pid: u32,
+        cwd: Option<&std::path::Path>,
+        retry: crate::self_update::RetryPolicy,
+        files: &dyn crate::self_update::FileOps,
+        extractor: &dyn crate::self_update::Extractor,
+        launcher: &dyn crate::self_update::Launcher,
+    ) -> bool {
+        if self.match_view || self.updater.install_in_progress() {
+            return false;
+        }
+        let Some((info, staged)) = self.updater.begin_install() else {
+            return false;
+        };
+
+        let prefs = self.current_prefs();
+        self.prefs_store.flush_pending_match_size_save_now(&prefs);
+
+        match crate::self_update::apply_staged_update_with(
+            config, platform, &staged, pid, cwd, retry, files, extractor, launcher,
+        ) {
+            Ok(()) => {
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+                true
+            }
+            Err(err) => {
+                self.updater.finish_install_error(info, err);
+                false
+            }
+        }
     }
 
     fn set_status_notice(&mut self, msg: String, is_error: bool, now: Instant) {
@@ -1055,6 +1123,7 @@ mod tests {
             ),
             release_url: "https://github.com/Nemreaper/Nem-Blitz-Caller/releases/tag/v0.4.2"
                 .to_string(),
+            assets: Vec::new(),
         }
     }
 
@@ -1135,6 +1204,7 @@ mod tests {
                 include_str!("../bridge_installer.rs"),
             ),
             ("src/updater.rs", include_str!("../updater.rs")),
+            ("src/self_update.rs", include_str!("../self_update.rs")),
             ("src/comp.rs", include_str!("../comp.rs")),
         ] {
             if let Some((line_no, ch, trimmed)) = find_forbidden_ui_glyph(name, src) {
@@ -1322,14 +1392,98 @@ mod tests {
         let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
         theme::install(&ctx);
         let info = sample_release_info();
+        let staged = crate::self_update::StagedUpdate {
+            version: info.version.clone(),
+            sha256_hex: "a".repeat(64),
+            zip_path: PathBuf::from("staged.zip"),
+            staging_dir: PathBuf::from("staging"),
+            install_target: PathBuf::from("NemBlitzCaller.exe"),
+            companions_to_swap: Vec::new(),
+        };
+
+        for (cap_name, cap) in [
+            (
+                "Supported",
+                crate::self_update::InstallCapability::Supported,
+            ),
+            (
+                "ReadOnly",
+                crate::self_update::InstallCapability::ReadOnly(
+                    "Install folder is read-only. Download on GitHub.".to_string(),
+                ),
+            ),
+            (
+                "Unsupported",
+                crate::self_update::InstallCapability::Unsupported(
+                    "In-app updates are not available on this platform.".to_string(),
+                ),
+            ),
+        ] {
+            app.updater.set_test_capability(cap);
+            app.updater
+                .set_test_state(UpdaterState::Available(info.clone()), true);
+            let (upd_rect, bridge_rect, content_rect) =
+                run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
+            assert!(bridge_rect.is_none());
+            let ur = upd_rect
+                .unwrap_or_else(|| panic!("updater drawer should render in Available/{cap_name}"));
+            assert!(ur.height() > 24.0 && ur.height() < 150.0);
+            assert!(content_rect.height() > 300.0);
+        }
 
         let states: Vec<(&str, UpdaterState)> = vec![
-            ("Available", UpdaterState::Available(info)),
+            (
+                "Downloading-known",
+                UpdaterState::Downloading {
+                    info: info.clone(),
+                    progress: crate::self_update::DownloadProgress {
+                        downloaded_bytes: 2 * 1024 * 1024,
+                        total_bytes: Some(5 * 1024 * 1024),
+                    },
+                },
+            ),
+            (
+                "Downloading-indeterminate",
+                UpdaterState::Downloading {
+                    info: info.clone(),
+                    progress: crate::self_update::DownloadProgress {
+                        downloaded_bytes: 1024 * 1024,
+                        total_bytes: None,
+                    },
+                },
+            ),
+            ("Verifying", UpdaterState::Verifying { info: info.clone() }),
+            (
+                "ReadyToInstall",
+                UpdaterState::ReadyToInstall {
+                    info: info.clone(),
+                    staged,
+                },
+            ),
+            (
+                "Installing",
+                UpdaterState::Installing { info: info.clone() },
+            ),
             (
                 "Error",
                 UpdaterState::Error {
                     message: updater::MSG_CHECK_FAILED.to_string(),
                     release_url: updater::GITHUB_RELEASES_URL.to_string(),
+                    retry: updater::ErrorRetry::Check,
+                },
+            ),
+            (
+                "RollbackFailed",
+                UpdaterState::Error {
+                    message: crate::self_update::SelfUpdateError::RollbackFailed {
+                        backup_path: PathBuf::from(r"C:\Tools\NemBlitzCaller.exe.old"),
+                        target_path: PathBuf::from(r"C:\Tools\NemBlitzCaller.exe"),
+                        cause: "access denied".to_string(),
+                        additional_failures: Vec::new(),
+                    }
+                    .user_message(),
+                    release_url: info.release_url,
+                    retry: updater::ErrorRetry::None,
                 },
             ),
         ];
@@ -1340,7 +1494,11 @@ mod tests {
                 run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
             assert!(bridge_rect.is_none());
             let ur = upd_rect.unwrap_or_else(|| panic!("updater drawer should render in {name}"));
-            assert!(ur.height() > 24.0 && ur.height() < 150.0);
+            assert!(
+                ur.height() > 24.0 && ur.height() < 150.0,
+                "drawer height out of bounds in {name}: {}",
+                ur.height()
+            );
             assert!(content_rect.height() > 300.0);
         }
     }
@@ -1941,6 +2099,7 @@ mod tests {
                     release_url:
                         "https://github.com/Nemreaper/Nem-Blitz-Caller/releases/tag/v1.2.0"
                             .to_string(),
+                    assets: Vec::new(),
                 }),
             ),
         ] {
@@ -1952,5 +2111,286 @@ mod tests {
             assert!(bridge_rect.is_some());
             assert!(content_rect.height() > 250.0);
         }
+    }
+
+    #[test]
+    fn match_view_hides_update_drawer_and_blocks_staged_install_and_flush_runs_before_swap() {
+        use crate::self_update::{
+            Extractor, FileOps, Launcher, RealExtractor, RealFileOps, RetryPolicy, SelfUpdateError,
+            StagedUpdate, TargetPlatform, hash_file_sha256,
+        };
+        use std::io::Write;
+        use std::sync::Mutex;
+        use zip::CompressionMethod;
+        use zip::write::SimpleFileOptions;
+
+        let root = std::env::temp_dir().join(format!(
+            "nbc_ui_self_update_order_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let app_dir = root.join("app");
+        let stage_dir = root
+            .join("data")
+            .join("update-staging")
+            .join("pid-91-v0.9.3");
+        let prefs_path = root.join("data").join("prefs.txt");
+        std::fs::create_dir_all(&app_dir).unwrap();
+        std::fs::create_dir_all(&stage_dir).unwrap();
+
+        let make_pe = |tag: &[u8]| {
+            let mut buf = vec![0u8; 0x80 + tag.len()];
+            buf[0] = b'M';
+            buf[1] = b'Z';
+            buf[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+            buf[0x40..0x44].copy_from_slice(b"PE\0\0");
+            buf[0x80..0x80 + tag.len()].copy_from_slice(tag);
+            buf
+        };
+        let old_pe = make_pe(b"v0.9.2");
+        let new_pe = make_pe(b"v0.9.3");
+        let exe_path = app_dir.join("NemBlitzCaller.exe");
+        std::fs::write(&exe_path, &old_pe).unwrap();
+
+        let zip_path = stage_dir.join("NemBlitzCaller-v0.9.3-windows-x64.zip");
+        {
+            let f = std::fs::File::create(&zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            zw.start_file(
+                "NemBlitzCaller.exe",
+                SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+            )
+            .unwrap();
+            zw.write_all(&new_pe).unwrap();
+            zw.finish().unwrap();
+        }
+        let zip_hash = hash_file_sha256(&zip_path).unwrap();
+
+        let staged = StagedUpdate {
+            version: "0.9.3".to_string(),
+            sha256_hex: zip_hash,
+            zip_path,
+            staging_dir: stage_dir,
+            install_target: exe_path.clone(),
+            companions_to_swap: Vec::new(),
+        };
+        let info = sample_release_info();
+        let cfg = updater::blitz_self_update_config(root.join("data"));
+        let retry = RetryPolicy {
+            max_attempts: 3,
+            base_delay: Duration::ZERO,
+            max_delay: Duration::ZERO,
+            cleanup_settle_delay: Duration::ZERO,
+        };
+
+        struct OrderCheckingLauncher {
+            prefs_path: PathBuf,
+            prefs_flushed_before_spawn: Mutex<bool>,
+            spawn_args: Mutex<Vec<Vec<String>>>,
+            fail: bool,
+        }
+        impl Launcher for OrderCheckingLauncher {
+            fn spawn_windows(
+                &self,
+                _exe: &std::path::Path,
+                args: &[String],
+                _cwd: Option<&std::path::Path>,
+            ) -> Result<(), SelfUpdateError> {
+                let flushed = std::fs::read_to_string(&self.prefs_path)
+                    .ok()
+                    .is_some_and(|raw| Prefs::parse(&raw).match_size == [618.0, 742.0]);
+                *self.prefs_flushed_before_spawn.lock().unwrap() = flushed;
+                self.spawn_args.lock().unwrap().push(args.to_vec());
+                if self.fail {
+                    return Err(SelfUpdateError::LaunchFailed("injected fail".to_string()));
+                }
+                Ok(())
+            }
+            fn open_macos_bundle(
+                &self,
+                _p: &std::path::Path,
+                _a: &[String],
+            ) -> Result<(), SelfUpdateError> {
+                Ok(())
+            }
+        }
+
+        struct OrderCheckingFileOps {
+            prefs_path: PathBuf,
+            prefs_flushed_before_first_rename: Mutex<Option<bool>>,
+        }
+        impl FileOps for OrderCheckingFileOps {
+            fn exists(&self, p: &std::path::Path) -> bool {
+                RealFileOps.exists(p)
+            }
+            fn is_dir(&self, p: &std::path::Path) -> bool {
+                RealFileOps.is_dir(p)
+            }
+            fn is_file(&self, p: &std::path::Path) -> bool {
+                RealFileOps.is_file(p)
+            }
+            fn read_dir_names(&self, d: &std::path::Path) -> std::io::Result<Vec<String>> {
+                RealFileOps.read_dir_names(d)
+            }
+            fn create_dir_all(&self, p: &std::path::Path) -> std::io::Result<()> {
+                RealFileOps.create_dir_all(p)
+            }
+            fn probe_writable(&self, d: &std::path::Path, n: &str) -> std::io::Result<()> {
+                RealFileOps.probe_writable(d, n)
+            }
+            fn rename(&self, from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+                let mut guard = self.prefs_flushed_before_first_rename.lock().unwrap();
+                if guard.is_none() {
+                    let flushed = std::fs::read_to_string(&self.prefs_path)
+                        .ok()
+                        .is_some_and(|raw| Prefs::parse(&raw).match_size == [618.0, 742.0]);
+                    *guard = Some(flushed);
+                }
+                RealFileOps.rename(from, to)
+            }
+            fn remove_file(&self, p: &std::path::Path) -> std::io::Result<()> {
+                RealFileOps.remove_file(p)
+            }
+            fn remove_dir_all(&self, p: &std::path::Path) -> std::io::Result<()> {
+                RealFileOps.remove_dir_all(p)
+            }
+            fn copy_stream(
+                &self,
+                s: &mut dyn std::io::Read,
+                d: &std::path::Path,
+            ) -> std::io::Result<u64> {
+                RealFileOps.copy_stream(s, d)
+            }
+        }
+
+        let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        theme::install(&ctx);
+        let (_, store) = PrefsStore::open(prefs_path.clone());
+        app.prefs_store = store;
+        assert!(
+            app.prefs_store
+                .schedule_match_size_save([618.0, 742.0], Instant::now())
+        );
+        app.updater.set_test_state(
+            UpdaterState::ReadyToInstall {
+                info: info.clone(),
+                staged: staged.clone(),
+            },
+            true,
+        );
+
+        // 1. Setup-only guard: in Match view, drawer never renders and install is blocked.
+        app.match_view = true;
+        let (upd_rect, _br, _cr) = run_setup_frame(&ctx, &mut app, MATCH_MIN_SIZE);
+        assert!(
+            upd_rect.is_none(),
+            "update drawer must never render in Match view"
+        );
+        let dummy_launcher = OrderCheckingLauncher {
+            prefs_path: prefs_path.clone(),
+            prefs_flushed_before_spawn: Mutex::new(false),
+            spawn_args: Mutex::new(Vec::new()),
+            fail: false,
+        };
+        assert!(!app.execute_staged_update_with(
+            &ctx,
+            &cfg,
+            TargetPlatform::Windows,
+            91,
+            None,
+            retry,
+            &RealFileOps,
+            &RealExtractor,
+            &dummy_launcher,
+        ));
+        assert!(
+            !prefs_path.exists(),
+            "blocked Match-view install must not run"
+        );
+        assert!(dummy_launcher.spawn_args.lock().unwrap().is_empty());
+
+        // 2. Setup view: failed launch rolls back, clears latch, and surfaces Error.
+        app.match_view = false;
+        let fail_launcher = OrderCheckingLauncher {
+            prefs_path: prefs_path.clone(),
+            prefs_flushed_before_spawn: Mutex::new(false),
+            spawn_args: Mutex::new(Vec::new()),
+            fail: true,
+        };
+        let order_files = OrderCheckingFileOps {
+            prefs_path: prefs_path.clone(),
+            prefs_flushed_before_first_rename: Mutex::new(None),
+        };
+        assert!(!app.execute_staged_update_with(
+            &ctx,
+            &cfg,
+            TargetPlatform::Windows,
+            91,
+            None,
+            retry,
+            &order_files,
+            &RealExtractor,
+            &fail_launcher,
+        ));
+        assert_eq!(
+            *order_files
+                .prefs_flushed_before_first_rename
+                .lock()
+                .unwrap(),
+            Some(true),
+            "flush_pending_match_size_save_now must execute strictly BEFORE swap"
+        );
+        assert!(
+            *fail_launcher.prefs_flushed_before_spawn.lock().unwrap(),
+            "prefs must already be flushed BEFORE spawn"
+        );
+        assert_eq!(
+            *fail_launcher.spawn_args.lock().unwrap(),
+            vec![Vec::<String>::new()],
+            "relaunch must never forward --demo-state"
+        );
+        assert!(
+            !app.updater.install_in_progress(),
+            "latch must clear on failure"
+        );
+        assert!(matches!(
+            app.updater.state(),
+            UpdaterState::Error {
+                retry: updater::ErrorRetry::Download(_),
+                ..
+            }
+        ));
+        assert_eq!(std::fs::read(&exe_path).unwrap(), old_pe);
+
+        // 3. Setup view success path swaps binary and emits ViewportCommand::Close.
+        app.updater
+            .set_test_state(UpdaterState::ReadyToInstall { info, staged }, true);
+        let ok_launcher = OrderCheckingLauncher {
+            prefs_path: prefs_path.clone(),
+            prefs_flushed_before_spawn: Mutex::new(false),
+            spawn_args: Mutex::new(Vec::new()),
+            fail: false,
+        };
+        assert!(app.execute_staged_update_with(
+            &ctx,
+            &cfg,
+            TargetPlatform::Windows,
+            91,
+            None,
+            retry,
+            &RealFileOps,
+            &RealExtractor as &dyn Extractor,
+            &ok_launcher,
+        ));
+        assert_eq!(std::fs::read(&exe_path).unwrap(), new_pe);
+        assert_eq!(
+            *ok_launcher.spawn_args.lock().unwrap(),
+            vec![Vec::<String>::new()]
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

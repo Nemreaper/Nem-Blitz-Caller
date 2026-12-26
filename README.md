@@ -16,10 +16,13 @@ Grab the latest release for your OS from [GitHub Releases](https://github.com/Ne
 
 | Platform | Download File | Install & Run |
 |---|---|---|
-| **Windows** (`x64`) | `NemBlitzCaller-vX.Y.Z-windows-x64.zip` | Extract anywhere and run `NemBlitzCaller.exe` (portable, no installer or Visual C++ Redistributable required) |
+| **Windows** (`x64`, recommended) | `NemBlitzCaller-vX.Y.Z-windows-x64-setup.exe` | Run the per-user installer (zero admin UAC, installs to `%LOCALAPPDATA%\Programs\Nem Blitz Caller\`, Start Menu + optional Desktop shortcut, works with in-app updates) |
+| **Windows** (`x64`, portable) | `NemBlitzCaller-vX.Y.Z-windows-x64.zip` | Extract anywhere and run `NemBlitzCaller.exe` (portable, no installer or Visual C++ Redistributable required) |
 | **macOS** (`Universal` — Apple Silicon & Intel) | `NemBlitzCaller-vX.Y.Z-macOS-Universal.zip` | Unzip and drag `Nem Blitz Caller.app` into **Applications** |
 
 The optional **NemBlitzBridge** addon is bundled inside the desktop app and installs in one click from Setup view (`Install addon`, with `Browse WoW folder…` as fallback). `NemBlitzBridge-120107.zip` also stays on GitHub Releases as an optional manual fallback.
+
+- **Uninstall (Windows installer):** Close Nem: Blitz Caller first, then uninstall via **Settings → Apps → Installed apps** (Add/Remove Programs). Saved settings in `%LOCALAPPDATA%\NemBlitzCaller` are preserved by default (an interactive uninstall offers an opt-in prompt defaulting to **No**). In-app self-updates replace `NemBlitzCaller.exe` in place without re-running `Setup.exe`, so Add/Remove Programs `DisplayVersion` stays at the installed `Setup.exe` version until you run a newer `Setup.exe` (the app itself always shows the live running version).
 
 > [!NOTE]
 > **First launch on macOS (10 seconds):** These community builds aren't Apple-notarized, so macOS Gatekeeper may warn the first time you open the app.
@@ -37,7 +40,7 @@ cargo test
 cargo build --release
 ```
 
-The binary is built under `target/release/`. On Windows, `.\package_release.ps1` builds and packages both the portable desktop zip and standalone addon zip.
+The binary is built under `target/release/`. On Windows, `.\package_release.ps1` builds and packages the portable desktop zip, standalone addon zip, and (when Inno Setup 6 is installed, or with `-RequireInstaller`) the Windows `Setup.exe` installer.
 
 ## Quick Start
 
