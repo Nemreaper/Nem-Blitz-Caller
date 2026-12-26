@@ -2268,12 +2268,6 @@ mod tests {
 
         let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
         theme::install(&ctx);
-        let (_, store) = PrefsStore::open(prefs_path.clone());
-        app.prefs_store = store;
-        assert!(
-            app.prefs_store
-                .schedule_match_size_save([618.0, 742.0], Instant::now())
-        );
         app.updater.set_test_state(
             UpdaterState::ReadyToInstall {
                 info: info.clone(),
@@ -2288,6 +2282,15 @@ mod tests {
         assert!(
             upd_rect.is_none(),
             "update drawer must never render in Match view"
+        );
+        // Attach the real prefs store and schedule the pending debounced resize AFTER the
+        // headless UI frames so first-frame system font loading (e.g. macOS SFNS.ttf in debug
+        // builds) cannot exceed the 500ms debounce window and flush prefs.txt inside render_frame.
+        let (_, store) = PrefsStore::open(prefs_path.clone());
+        app.prefs_store = store;
+        assert!(
+            app.prefs_store
+                .schedule_match_size_save([618.0, 742.0], Instant::now())
         );
         let dummy_launcher = OrderCheckingLauncher {
             prefs_path: prefs_path.clone(),
