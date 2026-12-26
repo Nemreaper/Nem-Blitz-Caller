@@ -26,7 +26,8 @@ impl BlitzApp {
         section_title(ui, "MAP");
         for m in Map::ALL {
             let selected = self.session.map() == m;
-            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::click());
+            let (rect, resp) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::click());
             let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
             let p = ui.painter();
             let fill = if selected {
@@ -44,7 +45,12 @@ impl BlitzApp {
             } else {
                 Stroke::new(1.0, BORDER)
             };
-            p.rect_stroke(rect, CornerRadius::same(theme::RADIUS), stroke, StrokeKind::Inside);
+            p.rect_stroke(
+                rect,
+                CornerRadius::same(theme::RADIUS),
+                stroke,
+                StrokeKind::Inside,
+            );
             if selected {
                 let bar = Rect::from_min_max(
                     rect.min + vec2(1.0, 4.0),
@@ -61,7 +67,13 @@ impl BlitzApp {
                 code_col,
             );
             let x = rect.left() + 64.0;
-            p.text(egui::pos2(x, rect.top() + 9.0), Align2::LEFT_TOP, m.name(), font(13.5), TEXT);
+            p.text(
+                egui::pos2(x, rect.top() + 9.0),
+                Align2::LEFT_TOP,
+                m.name(),
+                font(13.5),
+                TEXT,
+            );
             p.text(
                 egui::pos2(x, rect.bottom() - 8.0),
                 Align2::LEFT_BOTTOM,
@@ -230,7 +242,11 @@ impl BlitzApp {
             } else {
                 "left-click add · right-click remove"
             };
-            ui.label(egui::RichText::new(add_hint).font(font(11.5)).color(TEXT_DIM));
+            ui.label(
+                egui::RichText::new(add_hint)
+                    .font(font(11.5))
+                    .color(TEXT_DIM),
+            );
         });
         section_rule(ui);
 

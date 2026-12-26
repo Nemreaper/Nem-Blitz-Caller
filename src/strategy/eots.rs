@@ -3,8 +3,8 @@
 //! "FR" means flag room on WSG/TP, so Fel Reaver Ruins is written "FRR" here.
 
 use super::common::*;
-use super::{c, Callout, Map, MapPlan, Side};
-use crate::comp::{group, one, Lean, Picker, Team, MAX_TEAM};
+use super::{Callout, Map, MapPlan, Side, c};
+use crate::comp::{Lean, MAX_TEAM, Picker, Team, group, one};
 
 pub fn plan(side: Side, team: &Team) -> MapPlan {
     let (t1, t2) = side.pick(("DR", "MT"), ("FRR", "BE"));
@@ -15,35 +15,72 @@ pub fn plan(side: Side, team: &Team) -> MapPlan {
     MapPlan {
         pregate: vec![
             open,
-            c("Rule", "All 4 towers are live. Keep 1 on each home tower, stop anyone trying to cap, and call inc early."),
-            c("Flag", "Flag caps pay more for every tower we hold, way more at 4. Only cap at a tower we actually control."),
+            c(
+                "Rule",
+                "All 4 towers are live. Keep 1 on each home tower, stop anyone trying to cap, and call inc early.",
+            ),
+            c(
+                "Flag",
+                "Flag caps pay more for every tower we hold, way more at 4. Only cap at a tower we actually control.",
+            ),
         ],
         assignments,
         mid: vec![
-            c("Tower rule", "3 towers wins if we also deny the flag. Hold the flag instead of capping at 1 tower, and never leave both home towers empty."),
-            c("Edges", "Save a leap or blink for knock-offs. Knock enemies before anyone fears or disorients them."),
-            c("Speed", "Bridges give a huge speed boost after the first 30s, use them to rotate between towers."),
+            c(
+                "Tower rule",
+                "3 towers wins if we also deny the flag. Hold the flag instead of capping at 1 tower, and never leave both home towers empty.",
+            ),
+            c(
+                "Edges",
+                "Save a leap or blink for knock-offs. Knock enemies before anyone fears or disorients them.",
+            ),
+            c(
+                "Speed",
+                "Bridges give a huge speed boost after the first 30s, use them to rotate between towers.",
+            ),
         ],
         quick: vec![
-            c(side.pick("Inc DR - need 2", "Inc FRR - need 2"), format!("Inc {t1} - need 2 now")),
-            c(side.pick("Inc MT - need 2", "Inc BE - need 2"), format!("Inc {t2} - need 2 now")),
+            c(
+                side.pick("Inc DR - need 2", "Inc FRR - need 2"),
+                format!("Inc {t1} - need 2 now"),
+            ),
+            c(
+                side.pick("Inc MT - need 2", "Inc BE - need 2"),
+                format!("Inc {t2} - need 2 now"),
+            ),
             c("3T - turtle flag", "3 towers - turtle and hold flag"),
             c("Hold flag", "Hold flag till we have 2 towers"),
             c("Cap flag now", "Cap flag now at our tower"),
-            c(side.pick("FRR open - 2", "DR open - 2"), format!("{e1} is open - 2 go take it")),
+            c(
+                side.pick("FRR open - 2", "DR open - 2"),
+                format!("{e1} is open - 2 go take it"),
+            ),
             c("Knocks - hill", "Knocks at mid - fight on the hill"),
-            c(side.pick("BE open - 2", "MT open - 2"), format!("{e2} is open - 2 go take it")),
+            c(
+                side.pick("BE open - 2", "MT open - 2"),
+                format!("{e2} is open - 2 go take it"),
+            ),
         ],
     }
 }
 
-fn build_messages(team: &Team, t1: &str, t2: &str, home: &str, enemy: &str) -> (Callout, Vec<Callout>) {
+fn build_messages(
+    team: &Team,
+    t1: &str,
+    t2: &str,
+    home: &str,
+    enemy: &str,
+) -> (Callout, Vec<Callout>) {
     let thin_heals = known_healers(team).is_some_and(|h| h <= 1);
     if team.is_empty() {
         let open_text = if thin_heals {
-            format!("1 on each home tower ({home}), rest fight mid for flag then guard our 2 towers. Fight on tower hills, not open ground.")
+            format!(
+                "1 on each home tower ({home}), rest fight mid for flag then guard our 2 towers. Fight on tower hills, not open ground."
+            )
         } else {
-            format!("1 on each home tower ({home}), rest fight mid for flag then push {enemy}. Fight on tower hills, not open ground.")
+            format!(
+                "1 on each home tower ({home}), rest fight mid for flag then push {enemy}. Fight on tower hills, not open ground."
+            )
         };
         return (c("Open", open_text), Vec::new());
     }
@@ -81,7 +118,9 @@ fn build_messages(team: &Team, t1: &str, t2: &str, home: &str, enemy: &str) -> (
             "{} holds {t1} and 1 more holds {t2} (call inc early). {fc_who} grabs flag at mid, cap only with 2 towers.",
             one(team, *a)
         ),
-        _ => format!("1 each on {t1} and {t2} (call inc early). {fc_who} grabs flag at mid, cap only once we hold 2 towers."),
+        _ => format!(
+            "1 each on {t1} and {t2} (call inc early). {fc_who} grabs flag at mid, cap only once we hold 2 towers."
+        ),
     };
     let open = c("Open", open_text);
 
@@ -90,8 +129,12 @@ fn build_messages(team: &Team, t1: &str, t2: &str, home: &str, enemy: &str) -> (
         "Rest of us fight mid with our FC, then guard our 2 towers. Only push a 3rd if we wipe them.".to_string()
     } else {
         match sm.lean() {
-            Lean::Ranged => format!("Rest of us fight mid with our FC, then pressure {enemy} from range."),
-            Lean::Melee => format!("Rest of us fight mid with our FC, then commit to {enemy} as one group."),
+            Lean::Ranged => {
+                format!("Rest of us fight mid with our FC, then pressure {enemy} from range.")
+            }
+            Lean::Melee => {
+                format!("Rest of us fight mid with our FC, then commit to {enemy} as one group.")
+            }
             Lean::Mixed => format!("Rest of us fight mid with our FC, then push {enemy}."),
         }
     };
@@ -108,7 +151,10 @@ fn build_messages(team: &Team, t1: &str, t2: &str, home: &str, enemy: &str) -> (
         }
     } else {
         let ctrl = if k.len() == 1 { "controls" } else { "control" };
-        format!(" {} {ctrl} mid and bridges, knock before fears.", cap_first(&group(team, &k)))
+        format!(
+            " {} {ctrl} mid and bridges, knock before fears.",
+            cap_first(&group(team, &k))
+        )
     };
     let main_text = if plan.len() + knock_tail.len() <= LINE_BUDGET {
         format!("{plan}{knock_tail}")
@@ -150,7 +196,10 @@ fn build_messages(team: &Team, t1: &str, t2: &str, home: &str, enemy: &str) -> (
     } else if let Some(t) = fc.filter(|&i| is_tank(team.spec(i))) {
         notes.push(note(
             NotePriority::MapUtility,
-            format!("{} stops their flag pickups at mid before capping.", one(team, t)),
+            format!(
+                "{} stops their flag pickups at mid before capping.",
+                one(team, t)
+            ),
         ));
     }
     // Grips come from the mid group, not the tower holders.

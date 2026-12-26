@@ -129,12 +129,40 @@ enum Grip {
 
 #[allow(clippy::too_many_arguments)]
 const fn s(
-    wow_spec_id: u16, class: Class, name: &'static str, short: &'static str, role: Role,
-    stealth: u8, mobility: u8, fc: u8, sitter: u8, ninja: u8, knock: u8, orb: u8, duel: u8, grip: Grip,
+    wow_spec_id: u16,
+    class: Class,
+    name: &'static str,
+    short: &'static str,
+    role: Role,
+    stealth: u8,
+    mobility: u8,
+    fc: u8,
+    sitter: u8,
+    ninja: u8,
+    knock: u8,
+    orb: u8,
+    duel: u8,
+    grip: Grip,
 ) -> Spec {
     let grip_enemy = matches!(grip, Grip::Enemy);
     let grip_ally = matches!(grip, Grip::Ally);
-    Spec { wow_spec_id, class, name, short, role, stealth, mobility, fc, sitter, ninja, knock, orb, duel, grip_enemy, grip_ally }
+    Spec {
+        wow_spec_id,
+        class,
+        name,
+        short,
+        role,
+        stealth,
+        mobility,
+        fc,
+        sitter,
+        ninja,
+        knock,
+        orb,
+        duel,
+        grip_enemy,
+        grip_ally,
+    }
 }
 
 use Class::*;
@@ -198,7 +226,10 @@ pub fn spec(id: u8) -> &'static Spec {
 
 /// Resolves an official WoW numeric specializationID to our internal 0..40 index.
 pub fn spec_id_by_wow_id(wow_id: u16) -> Option<u8> {
-    SPECS.iter().position(|s| s.wow_spec_id == wow_id).map(|i| i as u8)
+    SPECS
+        .iter()
+        .position(|s| s.wow_spec_id == wow_id)
+        .map(|i| i as u8)
 }
 
 /// Spec ids for one class, in table order.
@@ -314,5 +345,107 @@ mod tests {
             .map(|s| s.wow_spec_id)
             .collect();
         assert_eq!(priest_healers, [256, 257].into());
+    }
+
+    #[test]
+    fn specs_table_has_complete_unique_ids_names_and_round_trips() {
+        assert_eq!(SPECS.len(), SPEC_COUNT);
+        assert_eq!(SPEC_COUNT, 40);
+
+        let mut wow_ids = BTreeSet::new();
+        let mut class_spec_names = BTreeSet::new();
+        let mut short_names = BTreeSet::new();
+
+        for (idx, s) in SPECS.iter().enumerate() {
+            assert!(
+                wow_ids.insert(s.wow_spec_id),
+                "duplicate wow_spec_id {}",
+                s.wow_spec_id
+            );
+            assert!(
+                class_spec_names.insert((s.class, s.name)),
+                "duplicate (class, name): ({:?}, {})",
+                s.class,
+                s.name
+            );
+            assert!(
+                short_names.insert(s.short),
+                "duplicate short chat name: {}",
+                s.short
+            );
+            assert!(!s.name.is_empty() && s.name.is_ascii() && !s.name.contains('|'));
+            assert!(!s.short.is_empty() && s.short.is_ascii() && !s.short.contains('|'));
+            assert!(!s.button().is_empty() && s.short.starts_with(s.button()));
+            assert_eq!(spec_id_by_wow_id(s.wow_spec_id), Some(idx as u8));
+            assert_eq!(spec(idx as u8).wow_spec_id, s.wow_spec_id);
+        }
+
+        assert_eq!(spec_id_by_wow_id(0), None);
+        assert_eq!(spec_id_by_wow_id(9999), None);
+    }
+
+    #[test]
+    fn all_thirteen_classes_have_valid_specs_names_and_colors() {
+        assert_eq!(Class::ALL.len(), 13);
+        let mut classes = BTreeSet::new();
+        let mut names = BTreeSet::new();
+        let mut total_specs = 0usize;
+
+        for class in Class::ALL {
+            assert!(classes.insert(class));
+            assert!(!class.name().is_empty());
+            assert!(names.insert(class.name()));
+            let rgb = class.rgb();
+            assert!(
+                rgb[0] > 0 || rgb[1] > 0 || rgb[2] > 0,
+                "{class:?} rgb must not be black"
+            );
+
+            let ids: Vec<u8> = specs_of(class).collect();
+            let expected_count = if class == Class::Druid { 4 } else { 3 };
+            assert_eq!(
+                ids.len(),
+                expected_count,
+                "{class:?} expected {expected_count} specs"
+            );
+            for id in ids {
+                assert_eq!(spec(id).class, class);
+            }
+            total_specs += expected_count;
+        }
+        assert_eq!(total_specs, SPEC_COUNT);
+    }
+
+    #[test]
+    fn spec_scores_roles_and_grip_exclusivity_stay_within_invariants() {
+        assert!(!Role::Tank.is_dps());
+        assert!(!Role::Healer.is_dps());
+        assert!(Role::Melee.is_dps());
+        assert!(Role::Ranged.is_dps());
+
+        let (mut tanks, mut healers, mut melee, mut ranged) = (0usize, 0usize, 0usize, 0usize);
+        for s in &SPECS {
+            for score in [
+                s.stealth, s.mobility, s.fc, s.sitter, s.ninja, s.knock, s.orb, s.duel,
+            ] {
+                assert!(score <= 3, "{} has score {score} > 3", s.short);
+            }
+            assert!(
+                !(s.grip_enemy && s.grip_ally),
+                "{} cannot grip both enemies and allies",
+                s.short
+            );
+            match s.role {
+                Role::Tank => tanks += 1,
+                Role::Healer => healers += 1,
+                Role::Melee => melee += 1,
+                Role::Ranged => ranged += 1,
+            }
+        }
+        assert_eq!(tanks, 6);
+        assert_eq!(healers, 7);
+        assert_eq!(melee + ranged, 27);
+        assert_eq!(SPECS.iter().filter(|s| s.is_balance_druid()).count(), 1);
+        assert_eq!(SPECS.iter().filter(|s| s.is_mistweaver()).count(), 1);
     }
 }

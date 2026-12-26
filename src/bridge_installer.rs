@@ -11,20 +11,22 @@ use crate::platform;
 pub const ADDON_DIR_NAME: &str = "NemBlitzBridge";
 pub const TOC_FILE_NAME: &str = "NemBlitzBridge.toc";
 pub const LUA_FILE_NAME: &str = "NemBlitzBridge.lua";
+pub const ICON_FILE_NAME: &str = "Media/logo.tga";
 
 /// Canonical embedded addon files sourced directly from `addon/NemBlitzBridge/`.
 pub const EMBEDDED_TOC: &str = include_str!("../addon/NemBlitzBridge/NemBlitzBridge.toc");
 pub const EMBEDDED_LUA: &str = include_str!("../addon/NemBlitzBridge/NemBlitzBridge.lua");
+pub const EMBEDDED_ICON: &[u8] = include_bytes!("../addon/NemBlitzBridge/Media/logo.tga");
 
 /// Ordered for safe publish: runtime payload files first, versioned `.toc` last so a failed
-/// payload write never leaves a newer `.toc` paired with stale Lua bytes.
-pub const EMBEDDED_FILES: &[(&str, &str)] = &[
-    (LUA_FILE_NAME, EMBEDDED_LUA),
-    (TOC_FILE_NAME, EMBEDDED_TOC),
+/// payload write never leaves a newer `.toc` paired with stale Lua or media bytes.
+pub const EMBEDDED_FILES: &[(&str, &[u8])] = &[
+    (LUA_FILE_NAME, EMBEDDED_LUA.as_bytes()),
+    (ICON_FILE_NAME, EMBEDDED_ICON),
+    (TOC_FILE_NAME, EMBEDDED_TOC.as_bytes()),
 ];
 
-const INVALID_ADDONS_DIR_MSG: &str =
-    "Not a valid World of Warcraft AddOns folder. Select your World of Warcraft or _retail_/Interface/AddOns folder.";
+const INVALID_ADDONS_DIR_MSG: &str = "Not a valid World of Warcraft AddOns folder. Select your World of Warcraft or _retail_/Interface/AddOns folder.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BridgeStatus {
@@ -70,7 +72,11 @@ pub fn wow_install_candidates_windows() -> Vec<PathBuf> {
 pub fn wow_install_candidates_macos(home: Option<&OsStr>) -> Vec<PathBuf> {
     let mut paths = vec![PathBuf::from("/Applications/World of Warcraft")];
     if let Some(home) = non_empty_os(home) {
-        paths.push(PathBuf::from(home).join("Applications").join("World of Warcraft"));
+        paths.push(
+            PathBuf::from(home)
+                .join("Applications")
+                .join("World of Warcraft"),
+        );
     }
     paths
 }
@@ -196,8 +202,12 @@ pub fn detect_wow_retail_addons_dir() -> Option<PathBuf> {
 pub fn parse_toc_version(toc: &str) -> Option<String> {
     for line in toc.lines() {
         let trimmed = line.trim_start_matches('\u{feff}').trim();
-        let Some(rest) = trimmed.strip_prefix("##") else { continue };
-        let Some((key, val)) = rest.trim().split_once(':') else { continue };
+        let Some(rest) = trimmed.strip_prefix("##") else {
+            continue;
+        };
+        let Some((key, val)) = rest.trim().split_once(':') else {
+            continue;
+        };
         if key.trim().eq_ignore_ascii_case("Version") {
             let ver = val.trim();
             if !ver.is_empty() {
@@ -246,7 +256,10 @@ fn is_update_needed(installed: &str, bundled: &str) -> bool {
     if installed == bundled {
         return false;
     }
-    match (parse_numeric_version(installed), parse_numeric_version(bundled)) {
+    match (
+        parse_numeric_version(installed),
+        parse_numeric_version(bundled),
+    ) {
         (Some(mut a), Some(mut b)) => {
             let len = a.core.len().max(b.core.len());
             a.core.resize(len, 0);
@@ -265,7 +278,10 @@ fn is_same_version(installed: &str, bundled: &str) -> bool {
     if installed == bundled {
         return true;
     }
-    match (parse_numeric_version(installed), parse_numeric_version(bundled)) {
+    match (
+        parse_numeric_version(installed),
+        parse_numeric_version(bundled),
+    ) {
         (Some(mut a), Some(mut b)) => {
             let len = a.core.len().max(b.core.len());
             a.core.resize(len, 0);
@@ -283,18 +299,30 @@ fn eq_ignoring_cr(a: &[u8], b: &[u8]) -> bool {
         .eq(b.iter().copied().filter(|&c| c != b'\r'))
 }
 
+fn is_text_addon_file(rel_path: &str) -> bool {
+    rel_path.ends_with(".lua") || rel_path.ends_with(".toc")
+}
+
 fn payloads_match_bundled(target_dir: &Path) -> bool {
     EMBEDDED_FILES
         .iter()
         .filter(|(name, _)| *name != TOC_FILE_NAME)
         .all(|(file_name, expected)| {
             let path = target_dir.join(file_name);
-            let Ok(meta) = fs::metadata(&path) else { return false };
+            let Ok(meta) = fs::metadata(&path) else {
+                return false;
+            };
             if meta.len() > MAX_ADDON_FILE_BYTES {
                 return false;
             }
             fs::read(&path)
-                .map(|bytes| eq_ignoring_cr(&bytes, expected.as_bytes()))
+                .map(|bytes| {
+                    if is_text_addon_file(file_name) {
+                        eq_ignoring_cr(&bytes, expected)
+                    } else {
+                        bytes.as_slice() == *expected
+                    }
+                })
                 .unwrap_or(false)
         })
 }
@@ -341,6 +369,25 @@ pub fn detect_status(addons_dir: &Path) -> BridgeStatus {
     }
 }
 
+fn write_embedded_addon_file(
+    target_dir: &Path,
+    rel_path: &str,
+    contents: &[u8],
+) -> Result<(), String> {
+    let rel = Path::new(rel_path);
+    let dest_dir = match rel.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => target_dir.join(parent),
+        _ => target_dir.to_path_buf(),
+    };
+    fs::create_dir_all(&dest_dir)
+        .map_err(|e| format!("Failed to create {}: {e}", dest_dir.display()))?;
+    let leaf = rel
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| format!("Invalid embedded addon file path: {rel_path}"))?;
+    platform::write_file_atomic(&dest_dir, leaf, contents)
+}
+
 /// Atomically installs or updates all embedded `NemBlitzBridge` files into
 /// `<addons_dir>/NemBlitzBridge/`. Validates that `addons_dir` targets an
 /// existing WoW flavor directory and refuses to downgrade a newer installed
@@ -361,11 +408,17 @@ pub fn install_to(addons_dir: &Path) -> Result<String, String> {
     fs::create_dir_all(&target_dir)
         .map_err(|e| format!("Failed to create {}: {e}", target_dir.display()))?;
 
-    for (file_name, contents) in EMBEDDED_FILES.iter().filter(|(name, _)| *name != TOC_FILE_NAME) {
-        platform::write_file_atomic(&target_dir, file_name, contents.as_bytes())?;
+    for (file_name, contents) in EMBEDDED_FILES
+        .iter()
+        .filter(|(name, _)| *name != TOC_FILE_NAME)
+    {
+        write_embedded_addon_file(&target_dir, file_name, contents)?;
     }
-    for (file_name, contents) in EMBEDDED_FILES.iter().filter(|(name, _)| *name == TOC_FILE_NAME) {
-        platform::write_file_atomic(&target_dir, file_name, contents.as_bytes())?;
+    for (file_name, contents) in EMBEDDED_FILES
+        .iter()
+        .filter(|(name, _)| *name == TOC_FILE_NAME)
+    {
+        write_embedded_addon_file(&target_dir, file_name, contents)?;
     }
     Ok(bundled_version())
 }
@@ -446,11 +499,7 @@ impl BridgeController {
         }
     }
 
-    pub fn new<W>(
-        saved_addons_dir: Option<PathBuf>,
-        banner_dismissed: bool,
-        on_wake: W,
-    ) -> Self
+    pub fn new<W>(saved_addons_dir: Option<PathBuf>, banner_dismissed: bool, on_wake: W) -> Self
     where
         W: FnOnce() + Send + 'static,
     {
@@ -738,10 +787,20 @@ mod tests {
 
     #[test]
     fn embedded_addon_files_are_non_empty_and_declare_clean_version() {
-        assert_eq!(EMBEDDED_FILES.len(), 2);
-        assert_eq!(EMBEDDED_FILES.last().map(|(name, _)| *name), Some(TOC_FILE_NAME));
+        const EXPECTED_ICON_TEXTURE: &str = r"Interface\AddOns\NemBlitzBridge\Media\logo";
+        assert_eq!(EMBEDDED_FILES.len(), 3);
+        assert_eq!(
+            EMBEDDED_FILES.last().map(|(name, _)| *name),
+            Some(TOC_FILE_NAME)
+        );
         assert!(EMBEDDED_TOC.contains("## Interface:"));
         assert!(EMBEDDED_TOC.contains("NemBlitzBridge.lua"));
+        assert!(
+            EMBEDDED_TOC
+                .lines()
+                .any(|line| { line.trim() == format!("## IconTexture: {EXPECTED_ICON_TEXTURE}") }),
+            "bundled .toc must declare ## IconTexture: {EXPECTED_ICON_TEXTURE}"
+        );
         assert!(EMBEDDED_LUA.contains(r#"local PREFIX = "NBC1""#));
         let ver = parse_toc_version(EMBEDDED_TOC).expect("bundled .toc must declare ## Version:");
         assert_eq!(ver, "1.0.2");
@@ -749,9 +808,38 @@ mod tests {
     }
 
     #[test]
+    fn embedded_icon_is_valid_uncompressed_32bit_64x64_tga() {
+        assert!(
+            EMBEDDED_ICON.len() >= 18 + 64 * 64 * 4,
+            "TGA payload too small: {} bytes",
+            EMBEDDED_ICON.len()
+        );
+        let id_len = EMBEDDED_ICON[0];
+        let cmap_type = EMBEDDED_ICON[1];
+        let img_type = EMBEDDED_ICON[2];
+        let width = u16::from_le_bytes([EMBEDDED_ICON[12], EMBEDDED_ICON[13]]);
+        let height = u16::from_le_bytes([EMBEDDED_ICON[14], EMBEDDED_ICON[15]]);
+        let bpp = EMBEDDED_ICON[16];
+        let desc = EMBEDDED_ICON[17];
+        assert_eq!(id_len, 0, "expected zero TGA ID length");
+        assert_eq!(cmap_type, 0, "expected no color map");
+        assert_eq!(img_type, 2, "expected uncompressed true-color TGA (type 2)");
+        assert_eq!(width, 64, "expected 64px TGA width");
+        assert_eq!(height, 64, "expected 64px TGA height");
+        assert_eq!(bpp, 32, "expected 32-bit RGBA TGA");
+        assert_eq!(desc & 0x0f, 8, "expected 8 alpha channel bits");
+    }
+
+    #[test]
     fn parse_toc_version_handles_bom_case_and_missing_field() {
-        assert_eq!(parse_toc_version("\u{feff}## Version: 1.2.3\n"), Some("1.2.3".to_string()));
-        assert_eq!(parse_toc_version("## version : 2.0.1 \r\n"), Some("2.0.1".to_string()));
+        assert_eq!(
+            parse_toc_version("\u{feff}## Version: 1.2.3\n"),
+            Some("1.2.3".to_string())
+        );
+        assert_eq!(
+            parse_toc_version("## version : 2.0.1 \r\n"),
+            Some("2.0.1".to_string())
+        );
         assert_eq!(parse_toc_version("## Title: No Version\n"), None);
         assert_eq!(parse_toc_version("## Version:   \n"), None);
     }
@@ -768,14 +856,36 @@ mod tests {
         assert_eq!(installed_ver, bundled_version());
         assert_eq!(
             detect_status(&addons),
-            BridgeStatus::Installed { version: bundled_version() }
+            BridgeStatus::Installed {
+                version: bundled_version()
+            }
         );
         let addon_dir = addons.join(ADDON_DIR_NAME);
-        assert_eq!(fs::read_to_string(addon_dir.join(TOC_FILE_NAME)).unwrap(), EMBEDDED_TOC);
-        assert_eq!(fs::read_to_string(addon_dir.join(LUA_FILE_NAME)).unwrap(), EMBEDDED_LUA);
+        assert_eq!(
+            fs::read_to_string(addon_dir.join(TOC_FILE_NAME)).unwrap(),
+            EMBEDDED_TOC
+        );
+        assert_eq!(
+            fs::read_to_string(addon_dir.join(LUA_FILE_NAME)).unwrap(),
+            EMBEDDED_LUA
+        );
+        assert_eq!(
+            fs::read(addon_dir.join(ICON_FILE_NAME)).unwrap(),
+            EMBEDDED_ICON
+        );
         for entry in fs::read_dir(&addon_dir).unwrap() {
             let name = entry.unwrap().file_name().to_string_lossy().into_owned();
-            assert!(!name.contains(".tmp."), "unexpected temp file left behind: {name}");
+            assert!(
+                !name.contains(".tmp."),
+                "unexpected temp file left behind: {name}"
+            );
+        }
+        for entry in fs::read_dir(addon_dir.join("Media")).unwrap() {
+            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+            assert!(
+                !name.contains(".tmp."),
+                "unexpected temp file left behind in Media/: {name}"
+            );
         }
 
         // 3. Older .toc -> UpdateAvailable, and re-running install_to updates atomically
@@ -791,7 +901,9 @@ mod tests {
         install_to(&addons).expect("update should succeed");
         assert_eq!(
             detect_status(&addons),
-            BridgeStatus::Installed { version: bundled_version() }
+            BridgeStatus::Installed {
+                version: bundled_version()
+            }
         );
 
         // 4. Missing NemBlitzBridge.lua -> NotInstalled even if .toc exists
@@ -809,8 +921,8 @@ mod tests {
         let lua_path = addon_dir.join(LUA_FILE_NAME);
 
         for i in 0..5 {
-            let ver = install_to(&addons)
-                .unwrap_or_else(|e| panic!("install attempt {i} failed: {e}"));
+            let ver =
+                install_to(&addons).unwrap_or_else(|e| panic!("install attempt {i} failed: {e}"));
             assert_eq!(ver, bundled_version());
             assert_eq!(fs::read_to_string(&toc_path).unwrap(), EMBEDDED_TOC);
             assert_eq!(fs::read_to_string(&lua_path).unwrap(), EMBEDDED_LUA);
@@ -822,7 +934,10 @@ mod tests {
             );
             for entry in fs::read_dir(&addon_dir).unwrap() {
                 let name = entry.unwrap().file_name().to_string_lossy().into_owned();
-                assert!(!name.contains(".tmp."), "unexpected temp file left behind: {name}");
+                assert!(
+                    !name.contains(".tmp."),
+                    "unexpected temp file left behind: {name}"
+                );
             }
         }
 
@@ -860,8 +975,8 @@ mod tests {
             .open(&lua_path)
             .expect("should lock existing lua file");
 
-        let err = install_to(&addons)
-            .expect_err("install_to must fail while lua is exclusively locked");
+        let err =
+            install_to(&addons).expect_err("install_to must fail while lua is exclusively locked");
         assert!(
             err.contains(LUA_FILE_NAME),
             "error should reference locked lua file, got: {err}"
@@ -881,7 +996,10 @@ mod tests {
         );
         for entry in fs::read_dir(&addon_dir).unwrap() {
             let name = entry.unwrap().file_name().to_string_lossy().into_owned();
-            assert!(!name.contains(".tmp."), "unexpected temp file left behind: {name}");
+            assert!(
+                !name.contains(".tmp."),
+                "unexpected temp file left behind: {name}"
+            );
         }
 
         drop(lock);
@@ -899,7 +1017,10 @@ mod tests {
         );
         for entry in fs::read_dir(&addon_dir).unwrap() {
             let name = entry.unwrap().file_name().to_string_lossy().into_owned();
-            assert!(!name.contains(".tmp."), "unexpected temp file left behind: {name}");
+            assert!(
+                !name.contains(".tmp."),
+                "unexpected temp file left behind: {name}"
+            );
         }
 
         cleanup_temp_addons(&addons);
@@ -912,7 +1033,11 @@ mod tests {
         fs::create_dir_all(&addon_dir).unwrap();
 
         fs::write(addon_dir.join(TOC_FILE_NAME), EMBEDDED_TOC).unwrap();
-        fs::write(addon_dir.join(LUA_FILE_NAME), "-- stale 1.0.2 NemBlitzBridge lua\n").unwrap();
+        fs::write(
+            addon_dir.join(LUA_FILE_NAME),
+            "-- stale 1.0.2 NemBlitzBridge lua\n",
+        )
+        .unwrap();
 
         assert_eq!(
             detect_status(&addons),
@@ -970,7 +1095,10 @@ mod tests {
         );
         for entry in fs::read_dir(&addon_dir).unwrap() {
             let name = entry.unwrap().file_name().to_string_lossy().into_owned();
-            assert!(!name.contains(".tmp."), "unexpected temp file left behind: {name}");
+            assert!(
+                !name.contains(".tmp."),
+                "unexpected temp file left behind: {name}"
+            );
         }
 
         drop(lock);
@@ -988,7 +1116,10 @@ mod tests {
         );
         for entry in fs::read_dir(&addon_dir).unwrap() {
             let name = entry.unwrap().file_name().to_string_lossy().into_owned();
-            assert!(!name.contains(".tmp."), "unexpected temp file left behind: {name}");
+            assert!(
+                !name.contains(".tmp."),
+                "unexpected temp file left behind: {name}"
+            );
         }
 
         cleanup_temp_addons(&addons);
@@ -1050,9 +1181,54 @@ mod tests {
         );
 
         let err = install_to(&addons).expect_err("install_to must refuse to downgrade newer addon");
-        assert!(err.contains("9.9.9"), "error should mention newer installed version: {err}");
+        assert!(
+            err.contains("9.9.9"),
+            "error should mention newer installed version: {err}"
+        );
         assert_eq!(fs::read_to_string(&toc_path).unwrap(), newer_toc);
         assert_eq!(fs::read_to_string(&lua_path).unwrap(), newer_lua);
+
+        cleanup_temp_addons(&addons);
+    }
+
+    #[test]
+    fn missing_or_corrupt_icon_reports_update_available_and_repairs_on_install() {
+        let addons = unique_temp_dir("icon_parity");
+        install_to(&addons).expect("initial install should succeed");
+        let icon_path = addons.join(ADDON_DIR_NAME).join(ICON_FILE_NAME);
+        assert_eq!(fs::read(&icon_path).unwrap(), EMBEDDED_ICON);
+
+        // 1. Missing icon with matching .toc + .lua -> UpdateAvailable.
+        fs::remove_file(&icon_path).unwrap();
+        assert_eq!(
+            detect_status(&addons),
+            BridgeStatus::UpdateAvailable {
+                installed: bundled_version(),
+                bundled: bundled_version(),
+            }
+        );
+
+        // 2. Corrupt icon bytes -> UpdateAvailable (exact binary match, not CR-stripped).
+        let mut mutated = EMBEDDED_ICON.to_vec();
+        mutated[18] ^= 0xFF;
+        fs::write(&icon_path, &mutated).unwrap();
+        assert_eq!(
+            detect_status(&addons),
+            BridgeStatus::UpdateAvailable {
+                installed: bundled_version(),
+                bundled: bundled_version(),
+            }
+        );
+
+        // 3. Re-running install_to restores exact embedded icon bytes.
+        install_to(&addons).expect("repair install should succeed");
+        assert_eq!(fs::read(&icon_path).unwrap(), EMBEDDED_ICON);
+        assert_eq!(
+            detect_status(&addons),
+            BridgeStatus::Installed {
+                version: bundled_version(),
+            }
+        );
 
         cleanup_temp_addons(&addons);
     }
@@ -1061,13 +1237,14 @@ mod tests {
     fn crlf_and_lf_lua_payloads_both_report_installed() {
         let addons = unique_temp_dir("eol_norm");
         let addon_dir = addons.join(ADDON_DIR_NAME);
-        fs::create_dir_all(&addon_dir).unwrap();
+        fs::create_dir_all(addon_dir.join("Media")).unwrap();
 
         let lf_lua = EMBEDDED_LUA.replace("\r\n", "\n");
         let crlf_lua = lf_lua.replace('\n', "\r\n");
         assert_ne!(lf_lua.as_bytes(), crlf_lua.as_bytes());
 
         fs::write(addon_dir.join(TOC_FILE_NAME), EMBEDDED_TOC).unwrap();
+        fs::write(addon_dir.join(ICON_FILE_NAME), EMBEDDED_ICON).unwrap();
 
         // LF payload -> Installed
         fs::write(addon_dir.join(LUA_FILE_NAME), lf_lua.as_bytes()).unwrap();
@@ -1134,10 +1311,20 @@ mod tests {
             },
             "newer prerelease .toc version must be reported as Newer, never UpdateAvailable"
         );
-        let err = install_to(&addons).expect_err("install_to must refuse to downgrade newer prerelease");
-        assert!(err.contains("1.1.0-beta.1"), "unexpected downgrade err: {err}");
-        assert_eq!(fs::read_to_string(addon_dir.join(TOC_FILE_NAME)).unwrap(), newer_pre_toc);
-        assert_eq!(fs::read_to_string(addon_dir.join(LUA_FILE_NAME)).unwrap(), newer_lua);
+        let err =
+            install_to(&addons).expect_err("install_to must refuse to downgrade newer prerelease");
+        assert!(
+            err.contains("1.1.0-beta.1"),
+            "unexpected downgrade err: {err}"
+        );
+        assert_eq!(
+            fs::read_to_string(addon_dir.join(TOC_FILE_NAME)).unwrap(),
+            newer_pre_toc
+        );
+        assert_eq!(
+            fs::read_to_string(addon_dir.join(LUA_FILE_NAME)).unwrap(),
+            newer_lua
+        );
 
         cleanup_temp_addons(&addons);
     }
@@ -1159,7 +1346,9 @@ mod tests {
         assert_eq!(ver, bundled_version());
         assert_eq!(
             detect_status(&addons),
-            BridgeStatus::Installed { version: bundled_version() }
+            BridgeStatus::Installed {
+                version: bundled_version()
+            }
         );
 
         let _ = fs::remove_dir_all(&root);
@@ -1200,14 +1389,20 @@ mod tests {
         // Corrupt invalid-UTF-8 .toc, truncated .lua, and leftover .tmp from a crashed install.
         fs::write(addon_dir.join(TOC_FILE_NAME), [0xFF, 0xFE, 0x00, 0x80]).unwrap();
         fs::write(addon_dir.join(LUA_FILE_NAME), b"-- truncated").unwrap();
-        fs::write(addon_dir.join(".NemBlitzBridge.lua.tmp.99999.0"), b"partial crash").unwrap();
+        fs::write(
+            addon_dir.join(".NemBlitzBridge.lua.tmp.99999.0"),
+            b"partial crash",
+        )
+        .unwrap();
 
         assert_eq!(detect_status(&addons), BridgeStatus::NotInstalled);
         let ver = install_to(&addons).expect("install should repair corrupt files");
         assert_eq!(ver, bundled_version());
         assert_eq!(
             detect_status(&addons),
-            BridgeStatus::Installed { version: bundled_version() }
+            BridgeStatus::Installed {
+                version: bundled_version()
+            }
         );
 
         cleanup_temp_addons(&addons);
@@ -1237,7 +1432,10 @@ mod tests {
         assert_eq!(fs::read_to_string(&lua_path).unwrap(), old_lua);
         for entry in fs::read_dir(&addon_dir).unwrap() {
             let name = entry.unwrap().file_name().to_string_lossy().into_owned();
-            assert!(!name.contains(".tmp."), "unexpected temp file left behind: {name}");
+            assert!(
+                !name.contains(".tmp."),
+                "unexpected temp file left behind: {name}"
+            );
         }
 
         // Clearing read-only allows clean recovery.
@@ -1248,7 +1446,9 @@ mod tests {
         install_to(&addons).expect("retry after clearing readonly should succeed");
         assert_eq!(
             detect_status(&addons),
-            BridgeStatus::Installed { version: bundled_version() }
+            BridgeStatus::Installed {
+                version: bundled_version()
+            }
         );
 
         cleanup_temp_addons(&addons);
@@ -1291,7 +1491,9 @@ mod tests {
         install_to(&addons).expect("retry after unlocking .toc should succeed");
         assert_eq!(
             detect_status(&addons),
-            BridgeStatus::Installed { version: bundled_version() }
+            BridgeStatus::Installed {
+                version: bundled_version()
+            }
         );
 
         cleanup_temp_addons(&addons);
@@ -1317,7 +1519,9 @@ mod tests {
         install_to(&addons).expect("install_to should cleanly replace oversized addon files");
         assert_eq!(
             detect_status(&addons),
-            BridgeStatus::Installed { version: bundled_version() }
+            BridgeStatus::Installed {
+                version: bundled_version()
+            }
         );
 
         cleanup_temp_addons(&addons);
@@ -1510,7 +1714,10 @@ mod tests {
         }
 
         assert!(!ctrl.is_detecting());
-        assert!(woke.load(Ordering::Acquire), "background validation must wake UI");
+        assert!(
+            woke.load(Ordering::Acquire),
+            "background validation must wake UI"
+        );
         assert!(
             !probed.load(Ordering::Acquire),
             "valid saved path must skip fallback multi-drive probing"
@@ -1567,8 +1774,14 @@ mod tests {
             Box::new(|_| None),
         );
 
-        assert!(ctrl.is_detecting(), "unplugged saved path must probe in background");
-        assert!(!ctrl.drawer_open(), "drawer waits for background detection before auto-opening");
+        assert!(
+            ctrl.is_detecting(),
+            "unplugged saved path must probe in background"
+        );
+        assert!(
+            !ctrl.drawer_open(),
+            "drawer waits for background detection before auto-opening"
+        );
         assert_eq!(
             ctrl.prefs_addons_dir(),
             Some(unplugged_addons.clone()),
@@ -1591,10 +1804,16 @@ mod tests {
             Some(test_tid),
             "startup probe must execute off the calling UI thread"
         );
-        assert!(woke.load(Ordering::Acquire), "background probe must trigger wake callback");
+        assert!(
+            woke.load(Ordering::Acquire),
+            "background probe must trigger wake callback"
+        );
         assert_eq!(ctrl.active_addons_dir(), Some(detected_addons.as_path()));
         assert_eq!(ctrl.status(), &BridgeStatus::NotInstalled);
-        assert!(ctrl.drawer_open(), "first-run drawer must auto-open after detection finishes");
+        assert!(
+            ctrl.drawer_open(),
+            "first-run drawer must auto-open after detection finishes"
+        );
         assert_eq!(ctrl.prefs_addons_dir(), Some(unplugged_addons.clone()));
 
         // Once the external drive reconnects, refresh_status re-activates saved_addons_dir.

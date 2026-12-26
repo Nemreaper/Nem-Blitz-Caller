@@ -20,7 +20,6 @@ from typing import Any
 
 from lupa import lua51
 
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ADDON_REL_PATH = "addon/NemBlitzBridge/NemBlitzBridge.lua"
 BEHAVIORAL_TEST_PATH = REPO_ROOT / "tests" / "bridge_addon_test.lua"
@@ -609,7 +608,7 @@ def main() -> int:
             "payloads": payloads,
         }))
     else:
-        print(f"Lua runtime: Lua 5.1 (lupa.lua51)")
+        print("Lua runtime: Lua 5.1 (lupa.lua51)")
         print(behavioral_output)
         print(f"EMITTED_NBC1_PAYLOADS_VERIFIED ({len(payloads)}/{len(payloads)})")
     return 0

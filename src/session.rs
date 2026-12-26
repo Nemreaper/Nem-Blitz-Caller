@@ -87,7 +87,13 @@ pub struct Plan {
 }
 
 impl Plan {
-    pub fn build(map: Map, side: Side, team: &Team, prefix: Prefix, custom_quick: &[String]) -> Self {
+    pub fn build(
+        map: Map,
+        side: Side,
+        team: &Team,
+        prefix: Prefix,
+        custom_quick: &[String],
+    ) -> Self {
         let mut lines = Vec::new();
         let mut sections = Vec::new();
         let mut opener_end = 0;
@@ -448,9 +454,19 @@ impl MatchSession {
     /// Rebuilds `plan` and reconciles `copied` + `copied_bodies` synchronously.
     /// Prunes obsolete bodies so an A -> B -> A roster edit never revives stale copied markers.
     fn reconcile_preserving_copied(&mut self) {
-        self.plan = Plan::build(self.map, self.side, &self.team, self.prefix, &self.custom_quick);
-        self.copied_bodies
-            .retain(|b| self.plan.lines.iter().any(|l| !l.repeatable && l.body == *b));
+        self.plan = Plan::build(
+            self.map,
+            self.side,
+            &self.team,
+            self.prefix,
+            &self.custom_quick,
+        );
+        self.copied_bodies.retain(|b| {
+            self.plan
+                .lines
+                .iter()
+                .any(|l| !l.repeatable && l.body == *b)
+        });
         self.copied = self
             .plan
             .lines
@@ -461,7 +477,13 @@ impl MatchSession {
 
     /// Rebuilds `plan` for a fresh map context, clearing map-scoped copied/flash/pending state.
     fn reconcile_for_new_map(&mut self, eff: &mut SessionEffects) {
-        self.plan = Plan::build(self.map, self.side, &self.team, self.prefix, &self.custom_quick);
+        self.plan = Plan::build(
+            self.map,
+            self.side,
+            &self.team,
+            self.prefix,
+            &self.custom_quick,
+        );
         self.copied_bodies.clear();
         self.copied = vec![false; self.plan.lines.len()];
         self.flash = None;
@@ -805,10 +827,7 @@ impl MatchSession {
         (true, eff)
     }
 
-    pub fn accept_pending_partial_import(
-        &mut self,
-        in_match_view: bool,
-    ) -> (bool, SessionEffects) {
+    pub fn accept_pending_partial_import(&mut self, in_match_view: bool) -> (bool, SessionEffects) {
         let Some((pending_imp, pending_raw)) = self.pending_partial_import.take() else {
             return (false, SessionEffects::default());
         };
@@ -835,8 +854,12 @@ impl MatchSession {
         let is_opener = idx < self.plan.opener_end;
         let is_quick = line.repeatable;
         if !is_quick {
-            self.copied_bodies
-                .retain(|b| self.plan.lines.iter().any(|l| !l.repeatable && l.body == *b));
+            self.copied_bodies.retain(|b| {
+                self.plan
+                    .lines
+                    .iter()
+                    .any(|l| !l.repeatable && l.body == *b)
+            });
             self.copied[idx] = true;
             self.copied_bodies.insert(body.clone());
             if from_keyboard {
@@ -1106,8 +1129,14 @@ mod tests {
         let first_idx = len - 2;
         let second_idx = len - 1;
         assert_eq!(s.plan().lines[first_idx].label, "Custom");
-        assert_eq!(s.plan().lines[first_idx].dense_label(), "Peel healers first");
-        assert_eq!(s.plan().lines[second_idx].dense_label(), "Swap onto enemy FC now");
+        assert_eq!(
+            s.plan().lines[first_idx].dense_label(),
+            "Peel healers first"
+        );
+        assert_eq!(
+            s.plan().lines[second_idx].dense_label(),
+            "Swap onto enemy FC now"
+        );
         assert_ne!(
             s.plan().lines[first_idx].dense_label(),
             s.plan().lines[second_idx].dense_label()
@@ -1176,7 +1205,10 @@ mod tests {
         );
 
         // Switching map via bridge import still clears copied state cleanly.
-        assert!(s.import_bridge_text("NBC1|AB|A|104:Tank,105:Heals|0|0", false, false).0);
+        assert!(
+            s.import_bridge_text("NBC1|AB|A|104:Tank,105:Heals|0|0", false, false)
+                .0
+        );
         assert!(s.copied().iter().all(|&c| !c));
     }
 
@@ -1231,7 +1263,10 @@ mod tests {
         let partial_subset = "NBC1|EOTS|A|105:Malfurion,63:Jaina|0|0";
         assert!(!s.import_bridge_text(partial_subset, true, false).0);
         assert_eq!(s.team().len(), 8);
-        assert_eq!(s.pending_partial_import().map(|imp| imp.team.len()), Some(2));
+        assert_eq!(
+            s.pending_partial_import().map(|imp| imp.team.len()),
+            Some(2)
+        );
 
         // Explicit Replace applies the held import cleanly.
         assert!(s.accept_pending_partial_import(false).0);
@@ -1280,12 +1315,18 @@ mod tests {
             )
             .0
         );
-        assert!(!s.import_bridge_text("NBC1|EOTS|A|105:DruidA,63:MageA|0|0", true, false).0);
+        assert!(
+            !s.import_bridge_text("NBC1|EOTS|A|105:DruidA,63:MageA|0|0", true, false)
+                .0
+        );
         assert!(s.pending_partial_import().is_some());
         s.dismiss_pending_partial_import();
         assert!(s.pending_partial_import().is_none());
 
-        assert!(s.import_bridge_text("NBC1|EOTS|A|105:NewDruid,63:NewMage|0|0", true, false).0);
+        assert!(
+            s.import_bridge_text("NBC1|EOTS|A|105:NewDruid,63:NewMage|0|0", true, false)
+                .0
+        );
         assert_eq!(s.team().len(), 2);
         let _ = s.undo(false);
         assert_eq!(s.team().len(), 8);
@@ -1319,14 +1360,16 @@ mod tests {
         let nbc = "NBC1|AB|H|105:Malfurion,64:Jaina,261:Valeera|1|2|1468,103";
         assert!(s.import_bridge_text(nbc, false, false).0);
         let team_after_first = s.team().clone();
-        let lines_after_first: Vec<String> = s.plan().lines.iter().map(|l| l.text.clone()).collect();
+        let lines_after_first: Vec<String> =
+            s.plan().lines.iter().map(|l| l.text.clone()).collect();
         let undo_len_after_first = s.undo_stack.len();
 
         for _ in 0..4 {
             assert!(s.import_bridge_text(nbc, false, false).0);
         }
         assert_eq!(s.team(), &team_after_first);
-        let lines_after_repeat: Vec<String> = s.plan().lines.iter().map(|l| l.text.clone()).collect();
+        let lines_after_repeat: Vec<String> =
+            s.plan().lines.iter().map(|l| l.text.clone()).collect();
         assert_eq!(lines_after_repeat, lines_after_first);
         assert_eq!(
             s.undo_stack.len(),
@@ -1337,7 +1380,7 @@ mod tests {
 
     #[test]
     fn enemy_stealth_and_knocks_controller_updates_notes_prunes_copied_and_handles_undo_and_boundaries()
-    {
+     {
         let mut s = test_session(Map::Ab, Side::Alliance);
         assert!(!s.has_undo());
 
@@ -1553,7 +1596,8 @@ mod tests {
         assert!(s.team().enemy_specs.is_empty());
 
         // 4. Changed ally roster with empty enemy intel overwrites manual enemy intel cleanly.
-        let changed_roster = "NBC1|AB|A|105:Malfurion,64:Jaina,256:Anduin,71:Varian,261:Valeera|0|0";
+        let changed_roster =
+            "NBC1|AB|A|105:Malfurion,64:Jaina,256:Anduin,71:Varian,261:Valeera|0|0";
         assert!(s.import_bridge_text(changed_roster, false, false).0);
         assert_eq!(s.team().len(), 5);
         assert_eq!(s.team().enemy_stealth, 0);

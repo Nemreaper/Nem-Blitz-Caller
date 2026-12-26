@@ -3,7 +3,7 @@
 //! Format: `NBC1|<MAP>|<SIDE>|<SLOTS>|<ENEMY_STEALTH>|<ENEMY_KNOCKS>[|<ENEMY_SPECS>]`
 //! Example: `NBC1|EOTS|A|105:Malfurion,256:Anduin,64:Jaina,64:Khadgar|2|3|1468,261,103`
 
-use crate::comp::{Team, MAX_TEAM};
+use crate::comp::{MAX_TEAM, Team};
 use crate::specs::spec_id_by_wow_id;
 use crate::strategy::{Map, Side};
 
@@ -59,8 +59,16 @@ pub fn parse(raw: &str) -> Option<BridgeImport> {
     let map = parse_map(parts.next()?)?;
     let side = parse_side(parts.next()?)?;
     let slots = parts.next().unwrap_or("");
-    let enemy_stealth: u8 = parts.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0).min(8);
-    let enemy_knocks: u8 = parts.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0).min(8);
+    let enemy_stealth: u8 = parts
+        .next()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0)
+        .min(8);
+    let enemy_knocks: u8 = parts
+        .next()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0)
+        .min(8);
     let enemy_specs_raw = parts.next().unwrap_or("");
 
     let mut team = Team::new();
@@ -97,7 +105,12 @@ pub fn parse(raw: &str) -> Option<BridgeImport> {
     team.enemy_stealth = enemy_stealth;
     team.enemy_knocks = enemy_knocks;
     team.enemy_specs = enemy_specs;
-    Some(BridgeImport { map, side, team, skipped })
+    Some(BridgeImport {
+        map,
+        side,
+        team,
+        skipped,
+    })
 }
 
 #[cfg(test)]
@@ -156,11 +169,15 @@ mod tests {
         assert_eq!(legacy.team.enemy_knocks, 1);
 
         // 7-field string resolves valid numeric IDs, skips unknown/garbage, and caps at 8.
-        let raw = "NBC1|TP|H|105:Malfurion,64:Jaina|1|2|9999,bad,1468,270,104,73,268,581,261,103,71,64";
+        let raw =
+            "NBC1|TP|H|105:Malfurion,64:Jaina|1|2|9999,bad,1468,270,104,73,268,581,261,103,71,64";
         let mut imp = parse(raw).expect("7-field NBC1");
         assert_eq!(imp.team.enemy_stealth, 1);
         assert_eq!(imp.team.enemy_knocks, 2);
-        assert_eq!(imp.skipped, 0, "garbage enemy IDs do not count as skipped ally slots");
+        assert_eq!(
+            imp.skipped, 0,
+            "garbage enemy IDs do not count as skipped ally slots"
+        );
         assert_eq!(imp.team.enemy_specs.len(), MAX_TEAM);
         let expected: Vec<u8> = [1468, 270, 104, 73, 268, 581, 261, 103]
             .into_iter()
@@ -183,7 +200,11 @@ mod tests {
         }
         huge.push_str("|0|0");
         assert!(huge.len() > 100_000);
-        assert_eq!(parse(&huge), None, "oversized NBC1 payload must be rejected");
+        assert_eq!(
+            parse(&huge),
+            None,
+            "oversized NBC1 payload must be rejected"
+        );
     }
 
     #[test]
@@ -203,7 +224,8 @@ mod tests {
         assert_eq!(trunc.team.enemy_knocks, 0);
 
         // Out-of-range stealth/knocks clamp at 8; non-numeric default to 0; extra trailing fields ignored.
-        let clamped = parse("NBC1|AB|H|64:Jaina\0\x07|99|abc|103|extra|garbage").expect("extra fields");
+        let clamped =
+            parse("NBC1|AB|H|64:Jaina\0\x07|99|abc|103|extra|garbage").expect("extra fields");
         assert_eq!(clamped.team.len(), 1);
         assert_eq!(clamped.team.name(0), Some("Jaina"));
         assert_eq!(clamped.team.enemy_stealth, 8);
@@ -216,13 +238,22 @@ mod tests {
         let ten_valid = "NBC1|AB|A|105:A,256:B,64:C,261:D,103:E,259:F,262:G,71:H,72:I,73:J|0|0";
         let imp = parse(ten_valid).expect("10-slot NBC1");
         assert_eq!(imp.team.len(), MAX_TEAM);
-        assert_eq!(imp.skipped, 2, "overflow valid slots beyond 8 should be counted as skipped");
+        assert_eq!(
+            imp.skipped, 2,
+            "overflow valid slots beyond 8 should be counted as skipped"
+        );
     }
 
     #[test]
     fn clean_player_name_strips_non_ascii_and_caps_at_16() {
-        assert_eq!(clean_player_name("Jainá-Area52"), Some("JainArea52".to_string()));
+        assert_eq!(
+            clean_player_name("Jainá-Area52"),
+            Some("JainArea52".to_string())
+        );
         assert_eq!(clean_player_name("日本語🔥🔥🔥"), None);
-        assert_eq!(clean_player_name("Abcdefghijklmnopqrstuvwxyz1234"), Some("Abcdefghijklmnop".to_string()));
+        assert_eq!(
+            clean_player_name("Abcdefghijklmnopqrstuvwxyz1234"),
+            Some("Abcdefghijklmnop".to_string())
+        );
     }
 }

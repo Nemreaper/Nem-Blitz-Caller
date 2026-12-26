@@ -1,7 +1,7 @@
 //! Content file: Twin Peaks (flag capture, first to 3, 12m cap).
 
 use super::common::*;
-use super::{c, Map, MapPlan, Side};
+use super::{Map, MapPlan, Side, c};
 use crate::comp::Team;
 
 const EMPTY_OPEN: &str = "Call FC now. FC, 1 heal, and 1 peel cross for flag. Rest fight mid and hunt EFC, at most 1 drops back once they grab ours.";
@@ -16,15 +16,30 @@ pub fn plan(_side: Side, team: &Team) -> MapPlan {
     MapPlan {
         pregate: vec![
             open,
-            c("Rule", "First to 3 caps (12m max), can only cap when our flag is home. With both flags up, carriers stack debuff every 15s and slow at 5 stacks."),
+            c(
+                "Rule",
+                "First to 3 caps (12m max), can only cap when our flag is home. With both flags up, carriers stack debuff every 15s and slow at 5 stacks.",
+            ),
             c("Carrier", flag_carrier_rule(team)),
-            c("Tiebreak", "Tied on time means the last team to cap wins. 0-0 is a loss for both."),
+            c(
+                "Tiebreak",
+                "Tied on time means the last team to cap wins. 0-0 is a loss for both.",
+            ),
         ],
         assignments,
         mid: vec![
-            c("Stacks", "At 5+ stacks their FC melts, everyone on EFC. Kill the carrier, don't chase the flag, and our FC keep moving."),
-            c("Edges", "Horde bridge drops you in water and Alliance cliffs drop you off the edge. Stay off edges when their knocks are up."),
-            c("Routes", "Call EFC route in chat: water, river, road, bridge, or GY. Keep our FC runs short and escorted."),
+            c(
+                "Stacks",
+                "At 5+ stacks their FC melts, everyone on EFC. Kill the carrier, don't chase the flag, and our FC keep moving.",
+            ),
+            c(
+                "Edges",
+                "Horde bridge drops you in water and Alliance cliffs drop you off the edge. Stay off edges when their knocks are up.",
+            ),
+            c(
+                "Routes",
+                "Call EFC route in chat: water, river, road, bridge, or GY. Keep our FC runs short and escorted.",
+            ),
         ],
         quick: vec![
             c("EFC water", "EFC in the water"),

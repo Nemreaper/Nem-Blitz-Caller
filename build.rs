@@ -8,6 +8,7 @@ fn main() {
         res.set_icon("assets/icon.ico");
         res.set("ProductName", "Nem: Blitz Caller");
         res.set("FileDescription", "Nem: Blitz Caller");
-        res.compile().expect("failed to compile Windows icon resource");
+        res.compile()
+            .expect("failed to compile Windows icon resource");
     }
 }

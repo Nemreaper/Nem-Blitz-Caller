@@ -4,5 +4,6 @@
 ## Author: Nem
 ## Version: 1.0.2
 ## Category: PvP
+## IconTexture: Interface\AddOns\NemBlitzBridge\Media\logo
 
 NemBlitzBridge.lua

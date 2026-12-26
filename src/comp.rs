@@ -1,6 +1,6 @@
 //! Team model and the helpers that pick players for jobs.
 
-use crate::specs::{spec, Role, Spec, SPECS};
+use crate::specs::{Role, SPECS, Spec, spec};
 
 pub const MAX_TEAM: usize = 8;
 
@@ -24,7 +24,13 @@ impl Team {
     pub fn from_ids(ids: &[u8]) -> Self {
         let taken: Vec<u8> = ids.iter().copied().take(MAX_TEAM).collect();
         let names = vec![None; taken.len()];
-        Self { ids: taken, names, enemy_stealth: 0, enemy_knocks: 0, enemy_specs: Vec::new() }
+        Self {
+            ids: taken,
+            names,
+            enemy_stealth: 0,
+            enemy_knocks: 0,
+            enemy_specs: Vec::new(),
+        }
     }
 
     pub fn add(&mut self, id: u8) -> bool {
@@ -123,8 +129,12 @@ impl Team {
         if self.ids.len() != other.ids.len() {
             return false;
         }
-        let mut a: Vec<(u8, Option<&str>)> = (0..self.len()).map(|i| (self.ids[i], self.name(i))).collect();
-        let mut b: Vec<(u8, Option<&str>)> = (0..other.len()).map(|i| (other.ids[i], other.name(i))).collect();
+        let mut a: Vec<(u8, Option<&str>)> = (0..self.len())
+            .map(|i| (self.ids[i], self.name(i)))
+            .collect();
+        let mut b: Vec<(u8, Option<&str>)> = (0..other.len())
+            .map(|i| (other.ids[i], other.name(i)))
+            .collect();
         a.sort_unstable();
         b.sort_unstable();
         a == b
@@ -230,7 +240,10 @@ impl Team {
     /// Summarizes known enemy specs from the 7th NBC1 field (`enemy_specs`).
     /// When `enemy_specs` is empty (unknown), all counts are 0 and threat flags are false.
     pub fn enemy_summary(&self) -> EnemySummary {
-        let mut es = EnemySummary { known: self.enemy_specs.len(), ..Default::default() };
+        let mut es = EnemySummary {
+            known: self.enemy_specs.len(),
+            ..Default::default()
+        };
         let mut has_mobile_tank = false;
         let mut has_mobile_healer = false;
         let mut has_priest_healer = false;
@@ -255,7 +268,11 @@ impl Team {
                 has_priest_healer = true;
             }
         }
-        es.mobile_fc = if es.tanks > 0 { has_mobile_tank } else { has_mobile_healer };
+        es.mobile_fc = if es.tanks > 0 {
+            has_mobile_tank
+        } else {
+            has_mobile_healer
+        };
         es.sustain = has_mobile_healer && has_priest_healer;
         es
     }
@@ -374,12 +391,19 @@ pub struct Picker<'a> {
 
 impl<'a> Picker<'a> {
     pub fn new(team: &'a Team) -> Self {
-        Self { team, used: [false; MAX_TEAM] }
+        Self {
+            team,
+            used: [false; MAX_TEAM],
+        }
     }
 
     /// Takes the unused slot passing `filter` with the highest `key`.
     /// Ties go to the earliest slot, so results are deterministic.
-    pub fn take(&mut self, filter: impl Fn(&Spec) -> bool, key: impl Fn(&Spec) -> i32) -> Option<usize> {
+    pub fn take(
+        &mut self,
+        filter: impl Fn(&Spec) -> bool,
+        key: impl Fn(&Spec) -> i32,
+    ) -> Option<usize> {
         let best = self.peek(filter, key);
         if let Some(i) = best {
             self.used[i] = true;
@@ -388,7 +412,11 @@ impl<'a> Picker<'a> {
     }
 
     /// Same choice as `take`, without using the slot.
-    pub fn peek(&self, filter: impl Fn(&Spec) -> bool, key: impl Fn(&Spec) -> i32) -> Option<usize> {
+    pub fn peek(
+        &self,
+        filter: impl Fn(&Spec) -> bool,
+        key: impl Fn(&Spec) -> i32,
+    ) -> Option<usize> {
         let mut best: Option<(usize, i32)> = None;
         for i in 0..self.team.len() {
             if self.used[i] {
@@ -406,7 +434,12 @@ impl<'a> Picker<'a> {
         best.map(|(i, _)| i)
     }
 
-    pub fn take_n(&mut self, n: usize, filter: impl Fn(&Spec) -> bool, key: impl Fn(&Spec) -> i32) -> Vec<usize> {
+    pub fn take_n(
+        &mut self,
+        n: usize,
+        filter: impl Fn(&Spec) -> bool,
+        key: impl Fn(&Spec) -> i32,
+    ) -> Vec<usize> {
         let mut out = Vec::new();
         while out.len() < n {
             match self.take(&filter, &key) {
@@ -421,7 +454,12 @@ impl<'a> Picker<'a> {
     /// still hold once the empty slots are filled. `need` is how many unknown
     /// players would have to beat this pick to push it out of the job (1 for a
     /// single job, 3 for the first of 3 orb carriers). On a full team this is `take`.
-    pub fn take_if_sure(&mut self, filter: impl Fn(&Spec) -> bool, key: impl Fn(&Spec) -> i32, need: usize) -> Option<usize> {
+    pub fn take_if_sure(
+        &mut self,
+        filter: impl Fn(&Spec) -> bool,
+        key: impl Fn(&Spec) -> i32,
+        need: usize,
+    ) -> Option<usize> {
         let i = self.peek(&filter, &key)?;
         if !self.holds_up(&filter, &key, key(self.team.spec(i)), need) {
             return None;
@@ -430,12 +468,21 @@ impl<'a> Picker<'a> {
         Some(i)
     }
 
-    pub fn take_sure(&mut self, filter: impl Fn(&Spec) -> bool, key: impl Fn(&Spec) -> i32) -> Option<usize> {
+    pub fn take_sure(
+        &mut self,
+        filter: impl Fn(&Spec) -> bool,
+        key: impl Fn(&Spec) -> i32,
+    ) -> Option<usize> {
         self.take_if_sure(filter, key, 1)
     }
 
     /// Up to `n` sure picks, best first. Stops at the first pick that would not hold.
-    pub fn take_n_sure(&mut self, n: usize, filter: impl Fn(&Spec) -> bool, key: impl Fn(&Spec) -> i32) -> Vec<usize> {
+    pub fn take_n_sure(
+        &mut self,
+        n: usize,
+        filter: impl Fn(&Spec) -> bool,
+        key: impl Fn(&Spec) -> i32,
+    ) -> Vec<usize> {
         let mut out = Vec::new();
         while out.len() < n {
             match self.take_if_sure(&filter, &key, n - out.len()) {
@@ -449,14 +496,22 @@ impl<'a> Picker<'a> {
     /// Chance that fewer than `need` of the unknown slots hold a spec that passes
     /// `filter` and beats key `k`, with each unknown drawn evenly from the specs
     /// the team can still add (no second tank, no third healer). True at 50% or more.
-    fn holds_up(&self, filter: &impl Fn(&Spec) -> bool, key: &impl Fn(&Spec) -> i32, k: i32, need: usize) -> bool {
+    fn holds_up(
+        &self,
+        filter: &impl Fn(&Spec) -> bool,
+        key: &impl Fn(&Spec) -> i32,
+        k: i32,
+        need: usize,
+    ) -> bool {
         let unknown = MAX_TEAM - self.team.len();
         if unknown == 0 {
             return true;
         }
         let no_tanks = !self.team.tanks().is_empty();
         let no_healers = self.team.healers().len() >= 2;
-        let pool = SPECS.iter().filter(|s| !(no_tanks && s.role == Role::Tank || no_healers && s.role == Role::Healer));
+        let pool = SPECS.iter().filter(|s| {
+            !(no_tanks && s.role == Role::Tank || no_healers && s.role == Role::Healer)
+        });
         let (mut size, mut beat) = (0usize, 0usize);
         for s in pool {
             size += 1;
@@ -513,7 +568,11 @@ pub fn group(team: &Team, slots: &[usize]) -> String {
             continue;
         }
         seen.push(id);
-        let matching: Vec<usize> = slots.iter().copied().filter(|&x| team.ids()[x] == id).collect();
+        let matching: Vec<usize> = slots
+            .iter()
+            .copied()
+            .filter(|&x| team.ids()[x] == id)
+            .collect();
         let n = matching.len();
         let total = team.same_spec_count(slot);
         let short = spec(id).short;
@@ -574,7 +633,10 @@ mod tests {
         assert_eq!(group(&t3, &[0, 1, 2]), "all 3 Frost Mages");
         assert_eq!(group(&t3, &[0, 2]), "2 Frost Mages");
         let t_oxford = Team::from_ids(&[rd, fm, aw]);
-        assert_eq!(group(&t_oxford, &[0, 1, 2]), "Resto Druid, Frost Mage, and Arms Warrior");
+        assert_eq!(
+            group(&t_oxford, &[0, 1, 2]),
+            "Resto Druid, Frost Mage, and Arms Warrior"
+        );
     }
 
     #[test]
@@ -583,13 +645,38 @@ mod tests {
         let mage = id("Frost Mage");
         let heal = id("Resto Druid");
         let tank = id("Prot Warrior");
-        assert_eq!(Team::from_ids(&[arms, arms, arms, arms, arms, mage, heal, heal]).summary().lean(), Lean::Melee);
-        assert_eq!(Team::from_ids(&[mage, mage, mage, mage, mage, tank, heal, heal]).summary().lean(), Lean::Ranged);
-        assert_eq!(Team::from_ids(&[arms, arms, arms, mage, mage, tank, heal, heal]).summary().lean(), Lean::Mixed);
+        assert_eq!(
+            Team::from_ids(&[arms, arms, arms, arms, arms, mage, heal, heal])
+                .summary()
+                .lean(),
+            Lean::Melee
+        );
+        assert_eq!(
+            Team::from_ids(&[mage, mage, mage, mage, mage, tank, heal, heal])
+                .summary()
+                .lean(),
+            Lean::Ranged
+        );
+        assert_eq!(
+            Team::from_ids(&[arms, arms, arms, mage, mage, tank, heal, heal])
+                .summary()
+                .lean(),
+            Lean::Mixed
+        );
         // 7 known with 4 melee + 1 ranged: the last player could be ranged, so no lean yet.
-        assert_eq!(Team::from_ids(&[arms, arms, arms, arms, mage, heal, heal]).summary().lean(), Lean::Mixed);
+        assert_eq!(
+            Team::from_ids(&[arms, arms, arms, arms, mage, heal, heal])
+                .summary()
+                .lean(),
+            Lean::Mixed
+        );
         // 7 known with 4 melee + 0 ranged: even a ranged 8th keeps it melee-heavy.
-        assert_eq!(Team::from_ids(&[arms, arms, arms, arms, tank, heal, heal]).summary().lean(), Lean::Melee);
+        assert_eq!(
+            Team::from_ids(&[arms, arms, arms, arms, tank, heal, heal])
+                .summary()
+                .lean(),
+            Lean::Melee
+        );
     }
 
     #[test]
@@ -602,7 +689,10 @@ mod tests {
         assert_eq!(Picker::new(&solo).take_sure(|_| true, fc), None);
         // A listed tank is always the tank: no second tank can join to beat it.
         let t = Team::from_ids(&[rogue, blood]);
-        assert_eq!(Picker::new(&t).take_sure(|s| s.role == Role::Tank, fc), Some(1));
+        assert_eq!(
+            Picker::new(&t).take_sure(|s| s.role == Role::Tank, fc),
+            Some(1)
+        );
         // On a full team, sure picks are plain picks.
         let full = Team::from_ids(&[rogue; MAX_TEAM]);
         assert_eq!(Picker::new(&full).take_sure(|_| true, fc), Some(0));
@@ -645,14 +735,24 @@ mod tests {
         assert!(t.enemy_summary().is_rot_cleave());
 
         // T5 melee rush needs 4+ melee DPS (tanks do not count).
-        t.enemy_specs = vec![id("Arms Warrior"), id("Fury Warrior"), id("Ret Pally"), id("Prot Warrior")];
+        t.enemy_specs = vec![
+            id("Arms Warrior"),
+            id("Fury Warrior"),
+            id("Ret Pally"),
+            id("Prot Warrior"),
+        ];
         assert!(!t.enemy_summary().is_melee_rush());
         assert!(t.enemy_summary().is_tank_lobby());
         t.enemy_specs.push(id("Sub Rogue"));
         assert!(t.enemy_summary().is_melee_rush());
 
         // T6 caster cleave needs 4+ ranged DPS (healers do not count).
-        t.enemy_specs = vec![id("Frost Mage"), id("MM Hunter"), id("Balance Druid"), id("Disc Priest")];
+        t.enemy_specs = vec![
+            id("Frost Mage"),
+            id("MM Hunter"),
+            id("Balance Druid"),
+            id("Disc Priest"),
+        ];
         assert!(!t.enemy_summary().is_caster_cleave());
         t.enemy_specs.push(id("Devourer DH"));
         assert!(t.enemy_summary().is_caster_cleave());
@@ -683,14 +783,20 @@ mod tests {
         // Mobile tanks in tank lobbies DO trigger mobile_fc.
         for tank in ["Guardian Druid", "Prot Warrior", "Brew Monk", "Veng DH"] {
             t.enemy_specs = vec![id(tank), id("Disc Priest")];
-            assert!(t.enemy_summary().has_mobile_fc(), "{tank} should trigger mobile_fc");
+            assert!(
+                t.enemy_summary().has_mobile_fc(),
+                "{tank} should trigger mobile_fc"
+            );
         }
 
         // No-tank lobby with Pres Evoker or MW Monk triggers mobile_fc.
         for heal in ["Pres Evoker", "MW Monk"] {
             t.enemy_specs = vec![id(heal)];
             assert!(!t.enemy_summary().is_tank_lobby());
-            assert!(t.enemy_summary().has_mobile_fc(), "{heal} without tank should trigger mobile_fc");
+            assert!(
+                t.enemy_summary().has_mobile_fc(),
+                "{heal} without tank should trigger mobile_fc"
+            );
         }
     }
 
@@ -805,7 +911,12 @@ mod tests {
         assert_eq!(t.enemy_summary().threat_labels(), vec!["Mobile FC"]);
 
         // Caster Cleave (4+ ranged DPS).
-        t.enemy_specs = vec![id("Frost Mage"), id("MM Hunter"), id("Balance Druid"), id("Devourer DH")];
+        t.enemy_specs = vec![
+            id("Frost Mage"),
+            id("MM Hunter"),
+            id("Balance Druid"),
+            id("Devourer DH"),
+        ];
         assert_eq!(t.enemy_summary().threat_labels(), vec!["Caster Cleave"]);
 
         // Simultaneous 5-label comp: Mobile FC, Rot/Cleave, Melee Rush, High Sustain, Tank Lobby.
@@ -820,7 +931,13 @@ mod tests {
         ];
         assert_eq!(
             t.enemy_summary().threat_labels(),
-            vec!["Mobile FC", "Rot/Cleave", "Melee Rush", "High Sustain", "Tank Lobby"]
+            vec![
+                "Mobile FC",
+                "Rot/Cleave",
+                "Melee Rush",
+                "High Sustain",
+                "Tank Lobby"
+            ]
         );
     }
 }

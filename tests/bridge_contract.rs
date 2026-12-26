@@ -27,7 +27,10 @@ fn repo_root() -> PathBuf {
 }
 
 fn read_bridge_lua() -> String {
-    let path = repo_root().join("addon").join("NemBlitzBridge").join("NemBlitzBridge.lua");
+    let path = repo_root()
+        .join("addon")
+        .join("NemBlitzBridge")
+        .join("NemBlitzBridge.lua");
     std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()))
 }
@@ -93,9 +96,9 @@ fn parse_lua_id_set(body: &str, table_name: &str) -> BTreeSet<u16> {
             val_token, "true",
             "expected `[{key_str}] = true` in `{table_name}`, got `{val_token}`"
         );
-        let id: u16 = key_str
-            .parse()
-            .unwrap_or_else(|e| panic!("invalid numeric spec id `{key_str}` in `{table_name}`: {e}"));
+        let id: u16 = key_str.parse().unwrap_or_else(|e| {
+            panic!("invalid numeric spec id `{key_str}` in `{table_name}`: {e}")
+        });
         assert!(ids.insert(id), "duplicate spec id {id} in `{table_name}`");
         rest = &rest[close + 1..];
     }
@@ -173,8 +176,14 @@ fn lua_map_tables_match_rust_bridge_maps() {
     let lua_by_id = parse_lua_map_codes(&extract_lua_table_body(&lua_src, "MAP_BY_ID"));
     let lua_patterns = parse_lua_map_codes(&extract_lua_table_body(&lua_src, "MAP_PATTERNS"));
 
-    assert_eq!(lua_by_id, rust_maps, "MAP_BY_ID map codes diverged from Rust Map::ALL");
-    assert_eq!(lua_patterns, rust_maps, "MAP_PATTERNS map codes diverged from Rust Map::ALL");
+    assert_eq!(
+        lua_by_id, rust_maps,
+        "MAP_BY_ID map codes diverged from Rust Map::ALL"
+    );
+    assert_eq!(
+        lua_patterns, rust_maps,
+        "MAP_PATTERNS map codes diverged from Rust Map::ALL"
+    );
 }
 
 #[derive(Debug, Deserialize)]
@@ -201,9 +210,7 @@ fn try_run_lua51_runner(root: &Path) -> Option<Result<String, String>> {
 
     // 1. Try direct Python with lupa.lua51 already installed.
     for py in ["python", "python3"] {
-        let probe = Command::new(py)
-            .args(["-c", "import lupa.lua51"])
-            .output();
+        let probe = Command::new(py).args(["-c", "import lupa.lua51"]).output();
         if let Ok(out) = probe
             && out.status.success()
         {
@@ -231,7 +238,16 @@ fn try_run_lua51_runner(root: &Path) -> Option<Result<String, String>> {
     // 2. Try `uv run --offline --no-project --with lupa==2.9` (fallback `lupa`), strictly offline.
     for spec in ["lupa==2.9", "lupa"] {
         let uv_probe = Command::new("uv")
-            .args(["run", "--offline", "--no-project", "--with", spec, "python", "-c", "import lupa.lua51"])
+            .args([
+                "run",
+                "--offline",
+                "--no-project",
+                "--with",
+                spec,
+                "python",
+                "-c",
+                "import lupa.lua51",
+            ])
             .output();
         if let Ok(out) = uv_probe
             && out.status.success()
@@ -285,28 +301,57 @@ fn lua51_addon_tests_and_emitted_nbc1_payloads_pass_rust_contract() {
         }
     };
 
-    let report: LuaRunnerReport = serde_json::from_str(&json_out)
-        .unwrap_or_else(|e| panic!("failed to parse JSON from Lua 5.1 runner: {e}\nraw:\n{json_out}"));
+    let report: LuaRunnerReport = serde_json::from_str(&json_out).unwrap_or_else(|e| {
+        panic!("failed to parse JSON from Lua 5.1 runner: {e}\nraw:\n{json_out}")
+    });
 
     assert_eq!(report.lua_version, "Lua 5.1", "Lua runtime must be Lua 5.1");
-    assert!(report.addon_tests_passed, "bridge_addon_test.lua must pass all 9 tests");
-    assert!(!report.payloads.is_empty(), "runner must emit at least one NBC1 payload");
+    assert!(
+        report.addon_tests_passed,
+        "bridge_addon_test.lua must pass all 9 tests"
+    );
+    assert!(
+        !report.payloads.is_empty(),
+        "runner must emit at least one NBC1 payload"
+    );
 
     let mut seen_maps = BTreeSet::new();
 
     for case in &report.payloads {
-        let imp = bridge::parse(&case.payload)
-            .unwrap_or_else(|| panic!("bridge::parse rejected Lua-emitted payload for `{}`: {}", case.name, case.payload));
+        let imp = bridge::parse(&case.payload).unwrap_or_else(|| {
+            panic!(
+                "bridge::parse rejected Lua-emitted payload for `{}`: {}",
+                case.name, case.payload
+            )
+        });
 
-        assert_eq!(imp.skipped, 0, "case `{}` had skipped ally slots: {}", case.name, case.payload);
-        assert_eq!(imp.map.code(), case.expected_map, "case `{}` map mismatch", case.name);
+        assert_eq!(
+            imp.skipped, 0,
+            "case `{}` had skipped ally slots: {}",
+            case.name, case.payload
+        );
+        assert_eq!(
+            imp.map.code(),
+            case.expected_map,
+            "case `{}` map mismatch",
+            case.name
+        );
         let expected_side = match case.expected_side.as_str() {
             "A" => Side::Alliance,
             "H" => Side::Horde,
             other => panic!("unexpected side `{other}` in case `{}`", case.name),
         };
-        assert_eq!(imp.side, expected_side, "case `{}` side mismatch", case.name);
-        assert_eq!(imp.team.len(), case.expected_allies, "case `{}` ally count mismatch", case.name);
+        assert_eq!(
+            imp.side, expected_side,
+            "case `{}` side mismatch",
+            case.name
+        );
+        assert_eq!(
+            imp.team.len(),
+            case.expected_allies,
+            "case `{}` ally count mismatch",
+            case.name
+        );
         assert_eq!(
             imp.team.enemy_stealth, case.expected_enemy_stealth,
             "case `{}` enemy_stealth mismatch",
@@ -321,8 +366,9 @@ fn lua51_addon_tests_and_emitted_nbc1_payloads_pass_rust_contract() {
             .expected_enemy_specs
             .iter()
             .map(|&wow_id| {
-                spec_id_by_wow_id(wow_id)
-                    .unwrap_or_else(|| panic!("unknown enemy wow_spec_id {wow_id} in case `{}`", case.name))
+                spec_id_by_wow_id(wow_id).unwrap_or_else(|| {
+                    panic!("unknown enemy wow_spec_id {wow_id} in case `{}`", case.name)
+                })
             })
             .collect();
         assert_eq!(
@@ -334,7 +380,12 @@ fn lua51_addon_tests_and_emitted_nbc1_payloads_pass_rust_contract() {
         seen_maps.insert(imp.map.code().to_string());
 
         let sections = strategy::generate(imp.map, imp.side, &imp.team);
-        assert_eq!(sections.len(), 4, "case `{}` expected 4 strategy sections", case.name);
+        assert_eq!(
+            sections.len(),
+            4,
+            "case `{}` expected 4 strategy sections",
+            case.name
+        );
 
         let pregate_lines: usize = sections[0]
             .callouts
@@ -353,7 +404,12 @@ fn lua51_addon_tests_and_emitted_nbc1_payloads_pass_rust_contract() {
             for co in &sec.callouts {
                 for prefix in Prefix::ALL {
                     let lines = split(&co.text, prefix);
-                    assert!(!lines.is_empty(), "case `{}` produced empty split for {:?}", case.name, co.text);
+                    assert!(
+                        !lines.is_empty(),
+                        "case `{}` produced empty split for {:?}",
+                        case.name,
+                        co.text
+                    );
                     for line in lines {
                         assert!(
                             line.len() <= CHAT_LIMIT,
@@ -361,8 +417,16 @@ fn lua51_addon_tests_and_emitted_nbc1_payloads_pass_rust_contract() {
                             case.name,
                             line.len()
                         );
-                        assert!(line.is_ascii(), "case `{}` non-ASCII line: {line}", case.name);
-                        assert!(!line.contains('|'), "case `{}` pipe in line: {line}", case.name);
+                        assert!(
+                            line.is_ascii(),
+                            "case `{}` non-ASCII line: {line}",
+                            case.name
+                        );
+                        assert!(
+                            !line.contains('|'),
+                            "case `{}` pipe in line: {line}",
+                            case.name
+                        );
                     }
                 }
             }

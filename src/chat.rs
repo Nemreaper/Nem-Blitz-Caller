@@ -14,7 +14,13 @@ pub enum Prefix {
 }
 
 impl Prefix {
-    pub const ALL: [Prefix; 5] = [Prefix::Bg, Prefix::Instance, Prefix::Party, Prefix::Raid, Prefix::None];
+    pub const ALL: [Prefix; 5] = [
+        Prefix::Bg,
+        Prefix::Instance,
+        Prefix::Party,
+        Prefix::Raid,
+        Prefix::None,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -186,7 +192,10 @@ mod tests {
 
     #[test]
     fn sanitize_strips_pipes_and_smart_chars() {
-        assert_eq!(sanitize("a \u{2014} b|c \u{201C}x\u{201D} it\u{2019}s"), "a - bc \"x\" it's");
+        assert_eq!(
+            sanitize("a \u{2014} b|c \u{201C}x\u{201D} it\u{2019}s"),
+            "a - bc \"x\" it's"
+        );
         assert_eq!(sanitize("caf\u{e9}  ok"), "caf ok");
     }
 

@@ -1,8 +1,8 @@
 //! Content file: Temple of Kotmogu (4 orbs; center pays most, killing blows score).
 
 use super::common::*;
-use super::{c, Callout, Map, MapPlan, Side};
-use crate::comp::{group, one, Picker, Team, MAX_TEAM};
+use super::{Callout, Map, MapPlan, Side, c};
+use crate::comp::{MAX_TEAM, Picker, Team, group, one};
 use crate::specs::{Class, Role, Spec};
 
 pub fn plan(_side: Side, team: &Team) -> MapPlan {
@@ -16,13 +16,22 @@ pub fn plan(_side: Side, team: &Team) -> MapPlan {
     MapPlan {
         pregate: vec![
             open,
-            c("Rule", "Carriers score more closer to center and killing blows score too. When a carrier dies, the orb resets to its spawn."),
+            c(
+                "Rule",
+                "Carriers score more closer to center and killing blows score too. When a carrier dies, the orb resets to its spawn.",
+            ),
             c("Orbs", orbs_rule),
         ],
         assignments,
         mid: vec![
-            c("Center", "Carriers stay center. When one of ours gets low, someone wait at their orb spawn to re-grab. Swap to high-stack enemy carriers, they melt."),
-            c("Saves", "Shield of Protection rune goes to a carrier. Don't pass orbs (10s exhaustion). Die on our side so we respawn together."),
+            c(
+                "Center",
+                "Carriers stay center. When one of ours gets low, someone wait at their orb spawn to re-grab. Swap to high-stack enemy carriers, they melt.",
+            ),
+            c(
+                "Saves",
+                "Shield of Protection rune goes to a carrier. Don't pass orbs (10s exhaustion). Die on our side so we respawn together.",
+            ),
         ],
         quick: vec![
             c("Kill high-stack", "Kill the high-stack carrier now"),
@@ -74,7 +83,11 @@ fn build_messages(team: &Team) -> (Callout, Vec<Callout>) {
     let mut healers_left = h.len();
     while carriers.len() < want {
         let free_healer_ok = healers_left >= 2;
-        let pick = p.take_if_sure(|s| !is_healer(s) || free_healer_ok, orb_key, want - carriers.len());
+        let pick = p.take_if_sure(
+            |s| !is_healer(s) || free_healer_ok,
+            orb_key,
+            want - carriers.len(),
+        );
         match pick {
             Some(i) => {
                 if is_healer(team.spec(i)) {
@@ -98,24 +111,52 @@ fn build_messages(team: &Team) -> (Callout, Vec<Callout>) {
     };
     let orb_lead = match (carriers.len(), more) {
         (0, _) => format!("2 ranged DPS grab near orbs and stand center ({orb_cap})."),
-        (1, 0) => format!("{} grabs a near orb and stands center ({orb_cap}).", cap_first(&group(team, &carriers))),
-        (_, 0) => format!("{} grab near orbs and stand center ({orb_cap}).", cap_first(&group(team, &carriers))),
-        (_, m) => format!("{} and {m} ranged grab near orbs and stand center ({orb_cap}).", cap_first(&group(team, &carriers))),
+        (1, 0) => format!(
+            "{} grabs a near orb and stands center ({orb_cap}).",
+            cap_first(&group(team, &carriers))
+        ),
+        (_, 0) => format!(
+            "{} grab near orbs and stand center ({orb_cap}).",
+            cap_first(&group(team, &carriers))
+        ),
+        (_, m) => format!(
+            "{} and {m} ranged grab near orbs and stand center ({orb_cap}).",
+            cap_first(&group(team, &carriers))
+        ),
     };
 
     // Re-grabber will hold an orb, so prefer DPS over the tank.
     let regrab_key = |s: &Spec| n(s.mobility) * 2 + n(s.orb) - n(s.stealth);
-    let regrab = p.take_sure(dps, regrab_key).or_else(|| if full { p.take(|s| !is_healer(s), regrab_key) } else { None });
+    let regrab = p.take_sure(dps, regrab_key).or_else(|| {
+        if full {
+            p.take(|s| !is_healer(s), regrab_key)
+        } else {
+            None
+        }
+    });
     let regrab_tail = match regrab {
-        Some(r) => format!(" {} watches our lowest carrier's spawn for the re-grab.", one(team, r)),
-        None if !full => " 1 fast DPS watches our lowest carrier's spawn for the re-grab.".to_string(),
+        Some(r) => format!(
+            " {} watches our lowest carrier's spawn for the re-grab.",
+            one(team, r)
+        ),
+        None if !full => {
+            " 1 fast DPS watches our lowest carrier's spawn for the re-grab.".to_string()
+        }
         None => String::new(),
     };
     let open = c("Open", format!("{orb_lead}{regrab_tail}"));
 
-    let free_healers: Vec<usize> = h.iter().copied().filter(|&i| !carriers.contains(&i)).collect();
+    let free_healers: Vec<usize> = h
+        .iter()
+        .copied()
+        .filter(|&i| !carriers.contains(&i))
+        .collect();
     let main_text = if !free_healers.is_empty() {
-        let keep = if free_healers.len() == 1 { "keeps" } else { "keep" };
+        let keep = if free_healers.len() == 1 {
+            "keeps"
+        } else {
+            "keep"
+        };
         format!(
             "Rest of us burn their highest-stack carrier. {} {keep} carriers up, don't blow big CDs on a dead carrier.",
             cap_first(&group(team, &free_healers))
@@ -136,18 +177,29 @@ fn build_messages(team: &Team) -> (Callout, Vec<Callout>) {
     if let Some(&l) = locks.first() {
         notes.push(note(
             NotePriority::MapUtility,
-            format!("{} drops a gate from center to upper for re-grabs.", one(team, l)),
+            format!(
+                "{} drops a gate from center to upper for re-grabs.",
+                one(team, l)
+            ),
         ));
     }
     let pally: Vec<usize> = team.slots_where(|s| s.class == Class::Paladin);
     if !pally.is_empty() {
         notes.push(note(
             NotePriority::MapUtility,
-            format!("{} remember Bubble/BoP don't work on carriers, use BoP on non-carriers.", cap_first(&group(team, &pally))),
+            format!(
+                "{} remember Bubble/BoP don't work on carriers, use BoP on non-carriers.",
+                cap_first(&group(team, &pally))
+            ),
         ));
     }
     let all: Vec<usize> = (0..team.len()).collect();
-    if let Some(g) = grip_clause(team, &all, Some("low carriers"), Some("their top carrier into us")) {
+    if let Some(g) = grip_clause(
+        team,
+        &all,
+        Some("low carriers"),
+        Some("their top carrier into us"),
+    ) {
         notes.push(note(NotePriority::Support, g));
     }
     if let Some(n_co) = notes_callout(&notes) {

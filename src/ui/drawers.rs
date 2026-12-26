@@ -6,15 +6,18 @@ use eframe::egui::{
 };
 
 use crate::bridge_installer::{self, BridgeNotice, BridgeStatus};
-use crate::theme::{self, ACCENT, ACCENT_DIM, BORDER, CARD, GREEN, HORDE, TEXT, TEXT_DIM, TEXT_WEAK, font, font_bold, mix};
+use crate::theme::{
+    self, ACCENT, ACCENT_DIM, BORDER, CARD, GREEN, HORDE, TEXT, TEXT_DIM, TEXT_WEAK, font,
+    font_bold, mix,
+};
 use crate::updater::{self, CURRENT_VERSION, UpdaterState};
 
+use super::BlitzApp;
 use super::widgets::{
     bridge_disabled_button, bridge_dismiss_button, bridge_primary_button, bridge_secondary_button,
     bridge_status_chip, clear_focus, section_rule, small_button, status_dot, update_link_button,
     update_primary_button, version_transition_chip,
 };
-use super::BlitzApp;
 
 impl BlitzApp {
     pub(super) fn bridge_drawer(&mut self, ui: &mut Ui) {
@@ -203,7 +206,11 @@ impl BlitzApp {
     pub(super) fn update_drawer(&mut self, ui: &mut Ui) {
         let state = self.updater.state().clone();
         let is_error = matches!(state, UpdaterState::Error { .. });
-        let fill = if is_error { mix(CARD, HORDE, 0.22) } else { CARD };
+        let fill = if is_error {
+            mix(CARD, HORDE, 0.22)
+        } else {
+            CARD
+        };
         let border = if is_error { HORDE } else { BORDER };
 
         Frame::new()
@@ -220,14 +227,18 @@ impl BlitzApp {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             ui.label(
-                                egui::RichText::new(format!("Version v{} is available.", info.version))
-                                    .font(font_bold(13.0))
-                                    .color(TEXT),
+                                egui::RichText::new(format!(
+                                    "Version v{} is available.",
+                                    info.version
+                                ))
+                                .font(font_bold(13.0))
+                                .color(TEXT),
                             );
                             version_transition_chip(ui, CURRENT_VERSION, &info.version);
 
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let dismiss = bridge_dismiss_button(ui).on_hover_text("Remind me next launch");
+                                let dismiss = bridge_dismiss_button(ui)
+                                    .on_hover_text("Remind me next launch");
                                 if dismiss.clicked() {
                                     clear_focus(ui, dismiss.id);
                                     self.updater.dismiss_drawer();
@@ -254,7 +265,10 @@ impl BlitzApp {
                                 if let Some(summary) = &info.summary {
                                     let avail_w = (ui.available_width() - 4.0).max(0.0);
                                     if avail_w > 60.0 {
-                                        let (rect, resp) = ui.allocate_exact_size(vec2(avail_w, 20.0), Sense::hover());
+                                        let (rect, resp) = ui.allocate_exact_size(
+                                            vec2(avail_w, 20.0),
+                                            Sense::hover(),
+                                        );
                                         let mut job = LayoutJob::single_section(
                                             summary.clone(),
                                             egui::TextFormat::simple(font(12.0), TEXT_WEAK),
@@ -264,7 +278,10 @@ impl BlitzApp {
                                         job.wrap.break_anywhere = true;
                                         let galley = ui.painter().layout_job(job);
                                         ui.painter().galley(
-                                            egui::pos2(rect.left(), rect.center().y - galley.size().y * 0.5),
+                                            egui::pos2(
+                                                rect.left(),
+                                                rect.center().y - galley.size().y * 0.5,
+                                            ),
                                             galley,
                                             TEXT_WEAK,
                                         );
@@ -303,12 +320,16 @@ impl BlitzApp {
                                 }
 
                                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                    ui.label(egui::RichText::new(&message).font(font(12.5)).color(TEXT));
+                                    ui.label(
+                                        egui::RichText::new(&message).font(font(12.5)).color(TEXT),
+                                    );
                                 });
                             });
                         });
                     }
-                    UpdaterState::Idle | UpdaterState::Checking { .. } | UpdaterState::UpToDate { .. } => {}
+                    UpdaterState::Idle
+                    | UpdaterState::Checking { .. }
+                    | UpdaterState::UpToDate { .. } => {}
                 }
             });
     }

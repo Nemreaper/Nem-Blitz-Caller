@@ -2,6 +2,14 @@
 
 All notable changes to **Nem: Blitz Caller** are documented in this file.
 
+## [0.9.2] - 2026-12-25
+
+### NemBlitzBridge & Packaging
+- **Addon Emblem (`IconTexture`):** Added a `64x64` flagship `.tga` emblem (`## IconTexture:`) to the bundled `NemBlitzBridge` companion addon and embedded installer.
+
+### Reliability, Safety & Tests
+- **Release Subsystem Scoping & Safety Docs:** Scoped `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` cleanly to release builds, documented all unsafe FFI boundaries, and expanded strategy, spec, and UI test coverage.
+
 ## [0.9.1] - 2026-12-24
 
 ### Architecture & Reliability

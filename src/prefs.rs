@@ -208,7 +208,12 @@ impl Prefs {
         Self::load_from_with_backup(path).0
     }
 
-    fn backup_prefs_file(dir: &Path, file_name: &str, path: &Path, kind: &str) -> Result<(), String> {
+    fn backup_prefs_file(
+        dir: &Path,
+        file_name: &str,
+        path: &Path,
+        kind: &str,
+    ) -> Result<(), String> {
         let mut src = std::fs::File::open(path)
             .map_err(|e| format!("Failed to read {kind} {}: {e}", path.display()))?;
 
@@ -448,7 +453,10 @@ mod tests {
             bridge_banner_dismissed: true,
         };
         let serialized = orig.serialize();
-        assert!(serialized.contains(r"addons_dir=D:\Blizzard\World of Warcraft\_retail_\Interface\AddOns"));
+        assert!(
+            serialized
+                .contains(r"addons_dir=D:\Blizzard\World of Warcraft\_retail_\Interface\AddOns")
+        );
         assert!(serialized.contains("bridge_banner_dismissed=1"));
 
         let parsed = Prefs::parse(&serialized);
@@ -492,11 +500,19 @@ mod tests {
         assert!(store.schedule_match_size_save([640.0, 740.0], t0 + Duration::from_millis(300)));
         prefs.match_size = store.match_size();
         assert!(!store.flush_pending_match_size_save(t0 + Duration::from_millis(700), &prefs));
-        assert!(store.pending_save_remaining(t0 + Duration::from_millis(700)).is_some());
+        assert!(
+            store
+                .pending_save_remaining(t0 + Duration::from_millis(700))
+                .is_some()
+        );
 
         // 500ms after the second change, the save flushes to disk.
         assert!(store.flush_pending_match_size_save(t0 + Duration::from_millis(800), &prefs));
-        assert!(store.pending_save_remaining(t0 + Duration::from_millis(800)).is_none());
+        assert!(
+            store
+                .pending_save_remaining(t0 + Duration::from_millis(800))
+                .is_none()
+        );
         assert_eq!(store.match_size(), [640.0, 740.0]);
         assert_eq!(Prefs::load_from(&path).match_size, [640.0, 740.0]);
 
@@ -565,7 +581,10 @@ mod tests {
             );
             for entry in std::fs::read_dir(&dir).unwrap() {
                 let name = entry.unwrap().file_name().to_string_lossy().into_owned();
-                assert!(!name.contains(".tmp."), "unexpected temp file left behind: {name}");
+                assert!(
+                    !name.contains(".tmp."),
+                    "unexpected temp file left behind: {name}"
+                );
             }
         }
 
@@ -582,7 +601,10 @@ mod tests {
     fn prefs_parse_handles_utf8_bom_out_of_range_and_unknown_version_keys() {
         let raw = "\u{feff}on_top=1\nauto_watch=0\nprefix=invalid_v99\nmatch_w=10\nmatch_h=99999\nzoom=-5.0\nmy_spec=99\nversion=99\nunknown_future_key=xyz\nquick_1=Call 1\nquick_2=Call 2\nquick_3=Call 3\nquick_4=Call 4\nquick_4=Call 5\n";
         let parsed = Prefs::parse(raw);
-        assert!(parsed.on_top, "UTF-8 BOM must not break first key in prefs.txt");
+        assert!(
+            parsed.on_top,
+            "UTF-8 BOM must not break first key in prefs.txt"
+        );
         assert!(!parsed.auto_watch);
         assert_eq!(parsed.prefix, Prefix::Bg);
         assert_eq!(parsed.match_size[0], MATCH_MIN_W);
@@ -621,7 +643,10 @@ mod tests {
             assert_eq!(std::fs::read(&prefs_path).unwrap(), original_bytes);
             for entry in std::fs::read_dir(&dir).unwrap() {
                 let name = entry.unwrap().file_name().to_string_lossy().into_owned();
-                assert!(!name.contains(".tmp."), "unexpected temp file left behind: {name}");
+                assert!(
+                    !name.contains(".tmp."),
+                    "unexpected temp file left behind: {name}"
+                );
             }
 
             let mut perms = std::fs::metadata(&prefs_path).unwrap().permissions();
@@ -646,7 +671,10 @@ mod tests {
                 assert_eq!(still_original, original_bytes);
                 for entry in std::fs::read_dir(&dir).unwrap() {
                     let name = entry.unwrap().file_name().to_string_lossy().into_owned();
-                    assert!(!name.contains(".tmp."), "unexpected temp file left behind: {name}");
+                    assert!(
+                        !name.contains(".tmp."),
+                        "unexpected temp file left behind: {name}"
+                    );
                 }
             }
             updated
@@ -708,7 +736,10 @@ mod tests {
             .expect("saving over oversized prefs.txt should back up and succeed");
 
         let backup_path = dir.join("prefs.txt.oversized.bak");
-        assert!(backup_path.is_file(), "oversized backup file must be created");
+        assert!(
+            backup_path.is_file(),
+            "oversized backup file must be created"
+        );
         assert_eq!(
             std::fs::read(&backup_path).unwrap(),
             oversized_payload.as_bytes(),
@@ -780,9 +811,9 @@ mod tests {
             .filter(|p| {
                 p != &prefs_path
                     && p != &default_bak
-                    && p.file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.starts_with("prefs.txt.oversized.") && n.ends_with(".bak"))
+                    && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                        n.starts_with("prefs.txt.oversized.") && n.ends_with(".bak")
+                    })
             })
             .collect();
         assert_eq!(extra_backups.len(), 1);
@@ -823,9 +854,9 @@ mod tests {
             .filter(|p| {
                 p.is_file()
                     && p != &prefs_path
-                    && p.file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.starts_with("prefs.txt.oversized.") && n.ends_with(".bak"))
+                    && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                        n.starts_with("prefs.txt.oversized.") && n.ends_with(".bak")
+                    })
             })
             .collect();
         assert_eq!(sibling_backups.len(), 1);
@@ -850,13 +881,15 @@ mod tests {
             on_top: true,
             ..Prefs::default()
         };
-        p1.save_to(&prefs_path).expect("boundary-size save should succeed");
+        p1.save_to(&prefs_path)
+            .expect("boundary-size save should succeed");
         let p2 = Prefs {
             on_top: false,
             zoom: 1.2,
             ..Prefs::default()
         };
-        p2.save_to(&prefs_path).expect("normal overwrite save should succeed");
+        p2.save_to(&prefs_path)
+            .expect("normal overwrite save should succeed");
 
         let entries: Vec<String> = std::fs::read_dir(&dir)
             .unwrap()

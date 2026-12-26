@@ -157,11 +157,9 @@ impl BlitzApp {
         );
         let bridge = if persist_prefs {
             let bridge_wake_ctx = cc.egui_ctx.clone();
-            BridgeController::new(
-                prefs.addons_dir,
-                prefs.bridge_banner_dismissed,
-                move || bridge_wake_ctx.request_repaint(),
-            )
+            BridgeController::new(prefs.addons_dir, prefs.bridge_banner_dismissed, move || {
+                bridge_wake_ctx.request_repaint()
+            })
         } else {
             BridgeController::disabled()
         };
@@ -399,7 +397,10 @@ impl BlitzApp {
             return false;
         }
         let ok = self.copy(ctx, i, !from_pointer);
-        if ok && from_pointer && let Some(p) = pos {
+        if ok
+            && from_pointer
+            && let Some(p) = pos
+        {
             self.last_card_click = Some((now, p));
         }
         ok
@@ -643,7 +644,8 @@ impl BlitzApp {
         });
         #[cfg(test)]
         {
-            self.metrics.top_bar_gap = (leftmost_pill.is_finite()).then_some(leftmost_pill - brand_right);
+            self.metrics.top_bar_gap =
+                (leftmost_pill.is_finite()).then_some(leftmost_pill - brand_right);
         }
         let _ = (brand_right, leftmost_pill);
     }
@@ -795,7 +797,11 @@ impl BlitzApp {
 
         let top_resp = egui::Panel::top("top")
             .exact_size(52.0)
-            .frame(Frame::new().fill(BG_SIDE).inner_margin(Margin::symmetric(14, 8)))
+            .frame(
+                Frame::new()
+                    .fill(BG_SIDE)
+                    .inner_margin(Margin::symmetric(14, 8)),
+            )
             .show(ui, |ui| self.top_bar(ui));
         let r = top_resp.response.rect;
         ui.painter().line_segment(
@@ -809,7 +815,11 @@ impl BlitzApp {
         let mut update_drawer_rect = None;
         if !self.match_view && self.updater.drawer_open() {
             let upd_resp = egui::Panel::top("update_drawer")
-                .frame(Frame::new().fill(BG_SIDE).inner_margin(Margin::symmetric(14, 6)))
+                .frame(
+                    Frame::new()
+                        .fill(BG_SIDE)
+                        .inner_margin(Margin::symmetric(14, 6)),
+                )
                 .show(ui, |ui| self.update_drawer(ui));
             let ur = upd_resp.response.rect;
             update_drawer_rect = Some(ur);
@@ -825,7 +835,11 @@ impl BlitzApp {
         let mut bridge_drawer_rect = None;
         if !self.match_view && self.bridge.drawer_open() {
             let drawer_resp = egui::Panel::top("bridge_drawer")
-                .frame(Frame::new().fill(BG_SIDE).inner_margin(Margin::symmetric(14, 6)))
+                .frame(
+                    Frame::new()
+                        .fill(BG_SIDE)
+                        .inner_margin(Margin::symmetric(14, 6)),
+                )
                 .show(ui, |ui| self.bridge_drawer(ui));
             let dr = drawer_resp.response.rect;
             bridge_drawer_rect = Some(dr);
@@ -842,7 +856,11 @@ impl BlitzApp {
             let maps_resp = egui::Panel::left("maps")
                 .exact_size(232.0)
                 .resizable(false)
-                .frame(Frame::new().fill(BG_SIDE).inner_margin(Margin::symmetric(12, 10)))
+                .frame(
+                    Frame::new()
+                        .fill(BG_SIDE)
+                        .inner_margin(Margin::symmetric(12, 10)),
+                )
                 .show(ui, |ui| {
                     egui::ScrollArea::vertical()
                         .id_salt("map_scroll")
@@ -870,7 +888,11 @@ impl BlitzApp {
             let team_resp = egui::Panel::left("team")
                 .exact_size(team_w)
                 .resizable(false)
-                .frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(14, 10)))
+                .frame(
+                    Frame::new()
+                        .fill(BG)
+                        .inner_margin(Margin::symmetric(14, 10)),
+                )
                 .show(ui, |ui| {
                     let panel_h = ui.available_height();
                     let sa_out = egui::ScrollArea::vertical()
@@ -902,10 +924,18 @@ impl BlitzApp {
         }
 
         let central_resp = egui::CentralPanel::default()
-            .frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(16, 10)))
+            .frame(
+                Frame::new()
+                    .fill(BG)
+                    .inner_margin(Margin::symmetric(16, 10)),
+            )
             .show(ui, |ui| self.strategy(ui));
 
-        (update_drawer_rect, bridge_drawer_rect, central_resp.response.rect)
+        (
+            update_drawer_rect,
+            bridge_drawer_rect,
+            central_resp.response.rect,
+        )
     }
 }
 
@@ -1078,14 +1108,15 @@ mod tests {
         assert_eq!(hit.map(|(line, ch, _)| (line, ch)), Some((1, '\u{2713}')));
 
         // File WITH an embedded #[cfg(test)] mod: production hit is caught, test-mod glyph is ignored.
-        let with_test_mod_hit =
-            "pub fn label() -> &'static str { \"Go \u{2192} mid\" }\n\n#[cfg(test)]\nmod tests {}\n";
+        let with_test_mod_hit = "pub fn label() -> &'static str { \"Go \u{2192} mid\" }\n\n#[cfg(test)]\nmod tests {}\n";
         let hit2 = find_forbidden_ui_glyph("synthetic_with_test.rs", with_test_mod_hit);
         assert_eq!(hit2.map(|(line, ch, _)| (line, ch)), Some((1, '\u{2192}')));
 
-        let only_in_test_mod =
-            "pub fn ok() -> &'static str { \"Clean\" }\n// comment \u{2713}\n#[cfg(test)]\nmod tests {\n    const X: char = '\u{2717}';\n}\n";
-        assert_eq!(find_forbidden_ui_glyph("synthetic_clean.rs", only_in_test_mod), None);
+        let only_in_test_mod = "pub fn ok() -> &'static str { \"Clean\" }\n// comment \u{2713}\n#[cfg(test)]\nmod tests {\n    const X: char = '\u{2717}';\n}\n";
+        assert_eq!(
+            find_forbidden_ui_glyph("synthetic_clean.rs", only_in_test_mod),
+            None
+        );
     }
 
     #[test]
@@ -1099,7 +1130,10 @@ mod tests {
             ("src/session.rs", include_str!("../session.rs")),
             ("src/clipboard.rs", include_str!("../clipboard.rs")),
             ("src/prefs.rs", include_str!("../prefs.rs")),
-            ("src/bridge_installer.rs", include_str!("../bridge_installer.rs")),
+            (
+                "src/bridge_installer.rs",
+                include_str!("../bridge_installer.rs"),
+            ),
             ("src/updater.rs", include_str!("../updater.rs")),
             ("src/comp.rs", include_str!("../comp.rs")),
         ] {
@@ -1139,11 +1173,17 @@ mod tests {
         };
 
         send_cmd_key(&ctx, &mut app, Key::N, MATCH_MIN_SIZE);
-        assert!(!app.match_view, "New match from Match view should return to Setup view");
+        assert!(
+            !app.match_view,
+            "New match from Match view should return to Setup view"
+        );
         assert!(app.session.team().is_empty());
 
         send_cmd_key(&ctx, &mut app, Key::Z, SETUP_MIN_SIZE);
-        assert!(app.match_view, "Undo after New match from Match view must restore Match view");
+        assert!(
+            app.match_view,
+            "Undo after New match from Match view must restore Match view"
+        );
         assert_eq!(app.session.map(), Map::Eots);
         assert_eq!(app.session.side(), Side::Horde);
         assert_eq!(app.session.team().len(), 8);
@@ -1225,7 +1265,10 @@ mod tests {
 
         std::fs::create_dir_all(unplugged_addons.parent().unwrap().parent().unwrap()).unwrap();
         app.bridge.refresh_status();
-        assert_eq!(app.bridge.active_addons_dir(), Some(unplugged_addons.as_path()));
+        assert_eq!(
+            app.bridge.active_addons_dir(),
+            Some(unplugged_addons.as_path())
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1241,7 +1284,9 @@ mod tests {
         let statuses = [
             (BridgeStatus::NotInstalled, None),
             (
-                BridgeStatus::Installed { version: "1.0.0".to_string() },
+                BridgeStatus::Installed {
+                    version: "1.0.0".to_string(),
+                },
                 Some(BridgeNotice::Installed),
             ),
             (
@@ -1261,8 +1306,10 @@ mod tests {
         ];
 
         for (status, notice) in statuses {
-            app.bridge.set_test_state(status, notice, true, custom_dir.clone());
-            let (upd_rect, bridge_rect, content_rect) = run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
+            app.bridge
+                .set_test_state(status, notice, true, custom_dir.clone());
+            let (upd_rect, bridge_rect, content_rect) =
+                run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
             assert!(upd_rect.is_none());
             let br = bridge_rect.expect("bridge drawer should render");
             assert!(br.height() > 24.0 && br.height() < 150.0);
@@ -1289,7 +1336,8 @@ mod tests {
 
         for (name, st) in states {
             app.updater.set_test_state(st, true);
-            let (upd_rect, bridge_rect, content_rect) = run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
+            let (upd_rect, bridge_rect, content_rect) =
+                run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
             assert!(bridge_rect.is_none());
             let ur = upd_rect.unwrap_or_else(|| panic!("updater drawer should render in {name}"));
             assert!(ur.height() > 24.0 && ur.height() < 150.0);
@@ -1302,7 +1350,9 @@ mod tests {
         let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
         theme::install(&ctx);
         app.bridge.set_test_state(
-            BridgeStatus::Installed { version: "1.0.0".to_string() },
+            BridgeStatus::Installed {
+                version: "1.0.0".to_string(),
+            },
             None,
             true,
             None,
@@ -1317,7 +1367,10 @@ mod tests {
         assert!(br.height() > 24.0 && br.height() < 150.0);
         assert!(content_rect.height() > 300.0);
         assert!(ur.bottom() <= br.top() + 1.0, "drawers overlap vertically");
-        assert!(br.bottom() <= content_rect.top() + 1.0, "bridge drawer overlaps content");
+        assert!(
+            br.bottom() <= content_rect.top() + 1.0,
+            "bridge drawer overlaps content"
+        );
     }
 
     #[test]
@@ -1331,7 +1384,9 @@ mod tests {
         assert!(!app.session.is_flashing_any());
         assert!(app.session.active_last_clipboard().is_none());
         assert_eq!(
-            app.status_notice.as_ref().map(|(m, err, _)| (m.as_str(), *err)),
+            app.status_notice
+                .as_ref()
+                .map(|(m, err, _)| (m.as_str(), *err)),
             Some(("Clipboard busy, try again", true))
         );
 
@@ -1347,11 +1402,8 @@ mod tests {
     #[test]
     fn manual_paste_reports_empty_invalid_and_busy_clipboard_while_watch_stays_quiet() {
         let (ctx, mut app, clip) = test_app_with_clip(Map::Eots, Side::Alliance);
-        app.clipboard = ClipboardMonitor::with_backend(
-            true,
-            true,
-            Box::new(FakeClipboard(Rc::clone(&clip))),
-        );
+        app.clipboard =
+            ClipboardMonitor::with_backend(true, true, Box::new(FakeClipboard(Rc::clone(&clip))));
 
         {
             let mut st = clip.borrow_mut();
@@ -1363,21 +1415,30 @@ mod tests {
 
         assert!(!app.try_import_clipboard_manual());
         assert_eq!(
-            app.status_notice.as_ref().map(|(m, err, _)| (m.as_str(), *err)),
+            app.status_notice
+                .as_ref()
+                .map(|(m, err, _)| (m.as_str(), *err)),
             Some(("No valid Blitz Bridge comp on clipboard", true))
         );
 
         clip.borrow_mut().text = None;
         assert!(!app.try_import_clipboard_manual());
         assert_eq!(
-            app.status_notice.as_ref().map(|(m, err, _)| (m.as_str(), *err)),
-            Some(("Clipboard is empty — copy a comp from NemBlitzBridge first", true))
+            app.status_notice
+                .as_ref()
+                .map(|(m, err, _)| (m.as_str(), *err)),
+            Some((
+                "Clipboard is empty — copy a comp from NemBlitzBridge first",
+                true
+            ))
         );
 
         clip.borrow_mut().fail_read = true;
         assert!(!app.try_import_clipboard_manual());
         assert_eq!(
-            app.status_notice.as_ref().map(|(m, err, _)| (m.as_str(), *err)),
+            app.status_notice
+                .as_ref()
+                .map(|(m, err, _)| (m.as_str(), *err)),
             Some(("Clipboard busy, try again", true))
         );
     }
@@ -1404,7 +1465,9 @@ mod tests {
     fn shift_1_to_4_targets_all_four_custom_quick_calls_even_on_eots() {
         let (ctx, mut app, clip) = test_app_with_clip(Map::Eots, Side::Alliance);
         theme::install(&ctx);
-        let long_first = format!("Peel healers {}", "now ".repeat(70)).trim().to_string();
+        let long_first = format!("Peel healers {}", "now ".repeat(70))
+            .trim()
+            .to_string();
         app.session.set_custom_quick_for_test(vec![
             long_first,
             "Focus enemy FC".to_string(),
@@ -1445,7 +1508,10 @@ mod tests {
                 .custom_quick_line_index(slot)
                 .expect("custom slot should resolve");
             assert!(app.copy(&ctx, idx, true));
-            assert_eq!(clip.borrow().written.last().map(String::as_str), Some(expected));
+            assert_eq!(
+                clip.borrow().written.last().map(String::as_str),
+                Some(expected)
+            );
         }
     }
 
@@ -1463,7 +1529,10 @@ mod tests {
             .metrics
             .top_bar_gap
             .expect("top bar should record title-to-pill gap");
-        assert!(gap >= 8.0, "top bar pills collided at 960px (gap={gap:.1}px)");
+        assert!(
+            gap >= 8.0,
+            "top bar pills collided at 960px (gap={gap:.1}px)"
+        );
     }
 
     #[test]
@@ -1519,7 +1588,9 @@ mod tests {
         for both_drawers in [false, true] {
             if both_drawers {
                 app.bridge.set_test_state(
-                    BridgeStatus::Installed { version: "1.0.0".to_string() },
+                    BridgeStatus::Installed {
+                        version: "1.0.0".to_string(),
+                    },
                     None,
                     true,
                     None,
@@ -1536,7 +1607,10 @@ mod tests {
             let gap = app.metrics.top_bar_gap.expect("top bar gap");
             assert!(gap >= 8.0);
 
-            let strip_rect = app.metrics.setup_enemy_strip_rect.expect("enemy strip rect");
+            let strip_rect = app
+                .metrics
+                .setup_enemy_strip_rect
+                .expect("enemy strip rect");
             let team_rect = app.metrics.setup_team_panel_rect.expect("team panel rect");
             assert!(strip_rect.height() >= 20.0);
             assert!(
@@ -1544,8 +1618,14 @@ mod tests {
                     && strip_rect.right() <= team_rect.right() + 0.5
             );
 
-            let team_content = app.metrics.setup_team_content_size.expect("team content size");
-            let team_viewport = app.metrics.setup_team_viewport_size.expect("team viewport size");
+            let team_content = app
+                .metrics
+                .setup_team_content_size
+                .expect("team content size");
+            let team_viewport = app
+                .metrics
+                .setup_team_viewport_size
+                .expect("team viewport size");
             assert!(team_viewport.y > 150.0);
             assert!(team_content.x <= team_viewport.x + 1.0);
             assert!(content_rect.height() > 300.0);
@@ -1584,7 +1664,10 @@ mod tests {
             "2x Unholy DK",
             "Guardian Druid",
         ] {
-            assert!(tip.contains(expected), "tooltip missing {expected:?}:\n{tip}");
+            assert!(
+                tip.contains(expected),
+                "tooltip missing {expected:?}:\n{tip}"
+            );
         }
     }
 
@@ -1615,15 +1698,24 @@ mod tests {
 
         let (_upd, _br, content_rect) = run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
         assert!(app.metrics.top_bar_gap.expect("top bar gap") >= 8.0);
-        let strip_rect = app.metrics.setup_enemy_strip_rect.expect("enemy strip rect");
+        let strip_rect = app
+            .metrics
+            .setup_enemy_strip_rect
+            .expect("enemy strip rect");
         let team_rect = app.metrics.setup_team_panel_rect.expect("team panel rect");
         assert!(
             strip_rect.left() >= team_rect.left() - 0.5
                 && strip_rect.right() <= team_rect.right() + 0.5
         );
         assert!(strip_rect.height() > 40.0);
-        let team_content = app.metrics.setup_team_content_size.expect("team content size");
-        let team_viewport = app.metrics.setup_team_viewport_size.expect("team viewport size");
+        let team_content = app
+            .metrics
+            .setup_team_content_size
+            .expect("team content size");
+        let team_viewport = app
+            .metrics
+            .setup_team_viewport_size
+            .expect("team viewport size");
         assert!(team_content.x <= team_viewport.x + 1.0);
         assert!(content_rect.height() > 300.0);
 
@@ -1683,7 +1775,10 @@ mod tests {
                 && bar_rect.right() <= content_rect_5.right() + 0.5
         );
         assert!(app.metrics.top_bar_gap.expect("top bar gap") >= 4.0);
-        let active_h = app.metrics.match_card_viewport_h.expect("active viewport h");
+        let active_h = app
+            .metrics
+            .match_card_viewport_h
+            .expect("active viewport h");
         let expected_delta = bar_rect.height() + MATCH_ENEMY_BAR_BOTTOM_GAP;
         let actual_delta = baseline_h - active_h;
         assert!((actual_delta - expected_delta).abs() <= 1.0);
@@ -1692,7 +1787,10 @@ mod tests {
         assert!(app.session.reset_enemy_intel(true).0);
         let (_upd, _br, _cr) = run_setup_frame(&ctx, &mut app, MATCH_MIN_SIZE);
         assert!(app.metrics.match_enemy_bar_rect.is_none());
-        let restored_h = app.metrics.match_card_viewport_h.expect("restored viewport h");
+        let restored_h = app
+            .metrics
+            .match_card_viewport_h
+            .expect("restored viewport h");
         assert!((restored_h - baseline_h).abs() < 0.01);
         let _ = content_rect;
     }
@@ -1735,5 +1833,124 @@ mod tests {
         assert!(!app.session.can_undo(true));
         send_ctrl_z(&ctx, &mut app);
         assert_eq!(app.session.team().enemy_stealth, 0);
+    }
+
+    #[test]
+    fn headless_setup_and_match_views_render_all_nine_maps_and_roster_states() {
+        let (ctx, mut app) = test_app(Map::Ab, Side::Alliance);
+        theme::install(&ctx);
+
+        // Empty roster across all 9 maps in Setup (960x620) and Match (420x480) views.
+        assert!(app.session.clear_team(false).0);
+        for map in Map::ALL {
+            let eff = app.session.select_map(map, false);
+            app.apply_session_effects(&ctx, eff);
+
+            app.match_view = false;
+            let (_u, _b, setup_rect) = run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
+            assert!(setup_rect.height() > 300.0);
+
+            app.match_view = true;
+            let (_u, _b, match_rect) = run_setup_frame(&ctx, &mut app, MATCH_MIN_SIZE);
+            assert!(match_rect.height() > 200.0);
+        }
+
+        // Partial named roster with duplicate specs + pinned my_spec.
+        app.match_view = false;
+        let nbc = "NBC1|WSG|A|64:Jaina,64:Khadgar,105:Malfurion|1|0|";
+        assert!(app.try_import_text(nbc));
+        let eff = app.session.toggle_my_spec(app.session.team().ids()[0]);
+        app.apply_session_effects(&ctx, eff);
+        let (_u, _b, rect) = run_setup_frame(&ctx, &mut app, vec2(1180.0, 760.0));
+        assert!(rect.width() > 300.0);
+    }
+
+    #[test]
+    fn headless_strategy_covers_opener_completion_collapsed_dock_editor_and_banners() {
+        let (ctx, mut app) = test_app(Map::Ab, Side::Alliance);
+        theme::install(&ctx);
+
+        // Copy all opener lines to trigger opener_done + mid_first promotion + compact_copied_card.
+        let opener_end = app.session.plan().opener_end;
+        assert!(opener_end > 0);
+        for i in 0..opener_end {
+            assert!(app.copy(&ctx, i, true));
+        }
+        // Expire flash so cards collapse and mid-game promotes to top in single-col view.
+        let _ = app.session.tick_flash(100.0);
+
+        // Show status notice + partial watch import banner simultaneously in narrow & wide layouts.
+        // Incoming specs (104 Guardian Druid, 105 Resto Druid) are a subset of test_app's 8/8 roster.
+        app.set_status_notice("Test error notice".to_string(), true, Instant::now());
+        let partial_nbc = "NBC1|AB|A|104:Tank,105:Heal|0|0|";
+        let (imported, eff) = app.session.import_bridge_text(partial_nbc, true, false);
+        app.apply_session_effects(&ctx, eff);
+        assert!(!imported);
+        assert!(app.session.pending_partial_import().is_some());
+
+        // Single-col Match view with collapsed Quick Calls dock + active quick call label.
+        app.match_view = true;
+        let q_idx = app
+            .session
+            .quick_line_index(0)
+            .expect("quick call 0 should exist");
+        assert!(app.copy(&ctx, q_idx, true));
+        app.quick_dock_open = false;
+        let (_u, _b, r_narrow) = run_setup_frame(&ctx, &mut app, MATCH_MIN_SIZE);
+        assert!(r_narrow.height() > 200.0);
+
+        // Open dock + custom editor filled to MAX_CUSTOM_QUICK (4) in compact Match and wide 2-col Setup.
+        app.quick_dock_open = true;
+        app.custom_editor_open = true;
+        for msg in ["Call 1", "Call 2", "Call 3", "Call 4"] {
+            assert!(app.session.add_custom_quick(msg).0);
+        }
+        let (_u, _b, r_match_ed) = run_setup_frame(&ctx, &mut app, vec2(520.0, 680.0));
+        assert!(r_match_ed.height() > 300.0);
+        assert!(app.metrics.custom_editor_rendered);
+
+        app.match_view = false;
+        app.set_status_notice("Info notice".to_string(), false, Instant::now());
+        let (_u, _b, r_wide) = run_setup_frame(&ctx, &mut app, vec2(1600.0, 900.0));
+        assert!(r_wide.width() >= 820.0);
+        assert!(app.metrics.custom_editor_rendered);
+    }
+
+    #[test]
+    fn headless_drawers_render_all_notice_path_and_updater_states() {
+        let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        theme::install(&ctx);
+
+        // Bridge drawer with no AddOns dir, error notice, and Checking/UpToDate/Available footer states.
+        for (notice, upd_state) in [
+            (
+                Some(BridgeNotice::Error(
+                    "Permission denied writing AddOns".to_string(),
+                )),
+                UpdaterState::Checking { manual: true },
+            ),
+            (
+                Some(BridgeNotice::Installed),
+                UpdaterState::UpToDate { manual: true },
+            ),
+            (
+                None,
+                UpdaterState::Available(updater::ReleaseInfo {
+                    version: "1.2.0".to_string(),
+                    summary: None,
+                    release_url:
+                        "https://github.com/Nemreaper/Nem-Blitz-Caller/releases/tag/v1.2.0"
+                            .to_string(),
+                }),
+            ),
+        ] {
+            app.bridge
+                .set_test_state(BridgeStatus::NotInstalled, notice, true, None);
+            app.updater.set_test_state(upd_state, true);
+            let (_upd_rect, bridge_rect, content_rect) =
+                run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
+            assert!(bridge_rect.is_some());
+            assert!(content_rect.height() > 250.0);
+        }
     }
 }

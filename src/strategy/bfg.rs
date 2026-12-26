@@ -1,8 +1,8 @@
 //! Content file: Battle for Gilneas (3 nodes, ownership is permanent until retaken).
 
 use super::common::*;
-use super::{c, Callout, Map, MapPlan, Side};
-use crate::comp::{one, Lean, Picker, Team};
+use super::{Callout, Map, MapPlan, Side, c};
+use crate::comp::{Lean, Picker, Team, one};
 use crate::specs::Spec;
 
 pub fn plan(side: Side, team: &Team) -> MapPlan {
@@ -13,18 +13,41 @@ pub fn plan(side: Side, team: &Team) -> MapPlan {
     MapPlan {
         pregate: vec![
             open,
-            c("Rule", "2 bases wins. 4s cast starts the assault, hold 30s to cap and it stays ours till they take it back."),
+            c(
+                "Rule",
+                "2 bases wins. 4s cast starts the assault, hold 30s to cap and it stays ours till they take it back.",
+            ),
         ],
         assignments,
         mid: vec![
-            c("Hold", "Once WW is ours, 2 sit each base and the rest float. If WW drops, regroup and retake fast or we lose."),
-            c("Count", format!("If fewer than 7 are at WW, someone's heading to {home_short}. Watch for stealth rune ninjas on home.")),
-            c("Ninja", "They're immune after 2 of the same CC, so start the cap on the first one."),
-            c("Routes", "Mount straight to WW and stay together. If they get there first, spin the flag until all 7 arrive."),
+            c(
+                "Hold",
+                "Once WW is ours, 2 sit each base and the rest float. If WW drops, regroup and retake fast or we lose.",
+            ),
+            c(
+                "Count",
+                format!(
+                    "If fewer than 7 are at WW, someone's heading to {home_short}. Watch for stealth rune ninjas on home."
+                ),
+            ),
+            c(
+                "Ninja",
+                "They're immune after 2 of the same CC, so start the cap on the first one.",
+            ),
+            c(
+                "Routes",
+                "Mount straight to WW and stay together. If they get there first, spin the flag until all 7 arrive.",
+            ),
         ],
         quick: vec![
-            c(side.pick("Inc LH - 1 stlth", "Inc Mines - 1 stlth"), format!("Inc {home_short} - 1 stealth")),
-            c(side.pick("Inc LH - need 2", "Inc Mines - need 2"), format!("Inc {home_short} - need 2 now")),
+            c(
+                side.pick("Inc LH - 1 stlth", "Inc Mines - 1 stlth"),
+                format!("Inc {home_short} - 1 stealth"),
+            ),
+            c(
+                side.pick("Inc LH - need 2", "Inc Mines - need 2"),
+                format!("Inc {home_short} - need 2 now"),
+            ),
             c("Inc WW - hold", "Inc WW - hold, help coming"),
             c("Retake WW", "WW lost - regroup and retake"),
             c("2 home, float", format!("2 on {home_short}, rest float")),
@@ -38,19 +61,28 @@ fn home_key(s: &Spec) -> i32 {
     n(s.stealth) * 2 + n(s.sitter) * 2 + n(s.duel)
 }
 
-fn build_messages(team: &Team, home: &str, home_short: &str, enemy: &str) -> (Callout, Vec<Callout>) {
+fn build_messages(
+    team: &Team,
+    home: &str,
+    home_short: &str,
+    enemy: &str,
+) -> (Callout, Vec<Callout>) {
     if team.is_empty() {
         return (
             c(
                 "Open",
-                format!("1 hold {home} and call inc early. Rest go WW (spawns 4s after home). Don't ninja their home till WW is ours."),
+                format!(
+                    "1 hold {home} and call inc early. Rest go WW (spawns 4s after home). Don't ninja their home till WW is ours."
+                ),
             ),
             Vec::new(),
         );
     }
 
     let mut p = Picker::new(team);
-    let sitter = p.take_sure(dps, home_key).or_else(|| p.take_sure(non_healer, home_key));
+    let sitter = p
+        .take_sure(dps, home_key)
+        .or_else(|| p.take_sure(non_healer, home_key));
     let tank = p.take(is_tank, fc_key);
     let tank_note = match tank {
         Some(t) => format!(" ({} anchor)", one(team, t)),
@@ -62,7 +94,9 @@ fn build_messages(team: &Team, home: &str, home_short: &str, enemy: &str) -> (Ca
     };
     let open = c(
         "Open",
-        format!("{sitter_lead}, just survive and call inc with numbers. Everyone else straight to WW and win it{tank_note}."),
+        format!(
+            "{sitter_lead}, just survive and call inc with numbers. Everyone else straight to WW and win it{tank_note}."
+        ),
     );
 
     let mut ww: Vec<usize> = tank.into_iter().collect();
@@ -83,7 +117,9 @@ fn build_messages(team: &Team, home: &str, home_short: &str, enemy: &str) -> (Ca
             "{} fights WW first, then stealths {enemy} once WW is ours if it's light.{lean_tail}",
             one(team, nj)
         ),
-        None => format!("Win WW first, then 2 sit each base and the rest float. Don't push a 3-cap.{lean_tail}"),
+        None => format!(
+            "Win WW first, then 2 sit each base and the rest float. Don't push a 3-cap.{lean_tail}"
+        ),
     };
     let mut assignments = vec![c("Main", main_text)];
 

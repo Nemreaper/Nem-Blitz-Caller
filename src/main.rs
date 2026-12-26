@@ -1,4 +1,4 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use nem_blitz_caller::{bridge, chat, comp, specs, strategy};
 
@@ -43,7 +43,11 @@ fn main() -> eframe::Result {
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
-    eframe::run_native("Nem: Blitz Caller", options, Box::new(move |cc| Ok(Box::new(ui::BlitzApp::new(cc, demo.as_deref())))))
+    eframe::run_native(
+        "Nem: Blitz Caller",
+        options,
+        Box::new(move |cc| Ok(Box::new(ui::BlitzApp::new(cc, demo.as_deref())))),
+    )
 }
 
 #[cfg(test)]
@@ -57,6 +61,9 @@ mod tests {
         assert_eq!(data.height, 64);
         assert_eq!(data.rgba.len(), 64 * 64 * 4);
         let non_zero_alpha = data.rgba.chunks_exact(4).filter(|px| px[3] > 0).count();
-        assert!(non_zero_alpha > 0, "embedded icon must contain non-zero alpha pixels");
+        assert!(
+            non_zero_alpha > 0,
+            "embedded icon must contain non-zero alpha pixels"
+        );
     }
 }

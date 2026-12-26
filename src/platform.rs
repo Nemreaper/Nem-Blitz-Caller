@@ -12,7 +12,11 @@ pub const PREFS_FILE_NAME: &str = "prefs.txt";
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Display label for the primary command modifier (`Cmd` on macOS, `Ctrl` elsewhere).
-pub const CMD_KEY_LABEL: &str = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+pub const CMD_KEY_LABEL: &str = if cfg!(target_os = "macos") {
+    "Cmd"
+} else {
+    "Ctrl"
+};
 
 fn non_empty_os(val: Option<&OsStr>) -> Option<&OsStr> {
     val.filter(|v| !v.is_empty())
@@ -30,7 +34,12 @@ pub fn app_data_dir_windows(local_app_data: Option<&OsStr>) -> Option<PathBuf> {
 #[allow(dead_code)]
 pub fn app_data_dir_macos(home: Option<&OsStr>) -> Option<PathBuf> {
     let home = non_empty_os(home)?;
-    Some(PathBuf::from(home).join("Library").join("Application Support").join(APP_DIR_NAME))
+    Some(
+        PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join(APP_DIR_NAME),
+    )
 }
 
 /// Resolves the XDG/Unix persistent app data directory without falling back to `/tmp` or CWD.
@@ -74,6 +83,8 @@ fn replace_file_atomic(tmp: &Path, dest: &Path) -> std::io::Result<()> {
     const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
     const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
 
+    // SAFETY: Declares Win32 `MoveFileExW` from `kernel32.dll` using the Windows `system` ABI
+    // (`PCWSTR`, `PCWSTR`, `DWORD` -> `BOOL`) matching Microsoft's WinBase.h signature.
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn MoveFileExW(
@@ -84,11 +95,16 @@ fn replace_file_atomic(tmp: &Path, dest: &Path) -> std::io::Result<()> {
     }
 
     let to_wide = |p: &Path| -> Vec<u16> {
-        p.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+        p.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
     };
     let src = to_wide(tmp);
     let dst = to_wide(dest);
 
+    // SAFETY: `src` and `dst` are valid, NUL-terminated UTF-16 buffers that remain live and
+    // immutable for the duration of the synchronous `MoveFileExW` call.
     let ok = unsafe {
         MoveFileExW(
             src.as_ptr(),
@@ -139,7 +155,11 @@ where
 
 /// Writes `contents` to a temporary sibling file, flushes it to disk, and atomically replaces
 /// `target_dir/file_name`, leaving any existing file untouched on error.
-pub fn write_file_atomic(target_dir: &Path, file_name: &str, contents: &[u8]) -> Result<(), String> {
+pub fn write_file_atomic(
+    target_dir: &Path,
+    file_name: &str,
+    contents: &[u8],
+) -> Result<(), String> {
     write_file_atomic_with(
         target_dir,
         file_name,
@@ -163,10 +183,14 @@ fn map_windows_clipboard_sequence(raw: u32) -> Option<u64> {
 /// `NSPasteboard.changeCount` on macOS), or `None` when unavailable.
 #[cfg(windows)]
 pub fn clipboard_sequence_number() -> Option<u64> {
+    // SAFETY: Declares Win32 `GetClipboardSequenceNumber` from `user32.dll` using the Windows
+    // `system` ABI (`() -> DWORD`) matching Microsoft's WinUser.h signature.
     #[link(name = "user32")]
     unsafe extern "system" {
         fn GetClipboardSequenceNumber() -> u32;
     }
+    // SAFETY: `GetClipboardSequenceNumber` takes no pointers or shared state, is thread-safe,
+    // and returns `0` when the window station lacks clipboard access.
     map_windows_clipboard_sequence(unsafe { GetClipboardSequenceNumber() })
 }
 
@@ -179,6 +203,9 @@ pub fn clipboard_sequence_number() -> Option<u64> {
 pub fn clipboard_sequence_number() -> Option<u64> {
     use std::ffi::{c_char, c_void};
 
+    // SAFETY: Declares Apple Objective-C runtime symbols (`objc_getClass`, `sel_registerName`,
+    // `objc_msgSend`, `objc_autoreleasePoolPush`, `objc_autoreleasePoolPop`) linked from
+    // `libobjc` and `AppKit.framework` with their documented C ABI signatures.
     #[link(name = "AppKit", kind = "framework")]
     #[link(name = "objc")]
     unsafe extern "C" {
@@ -192,12 +219,18 @@ pub fn clipboard_sequence_number() -> Option<u64> {
     struct AutoreleasePool(*mut c_void);
     impl Drop for AutoreleasePool {
         fn drop(&mut self) {
+            // SAFETY: `self.0` is the opaque pool token returned by `objc_autoreleasePoolPush`
+            // on this thread and is popped exactly once in LIFO order when `AutoreleasePool` drops.
             unsafe {
                 objc_autoreleasePoolPop(self.0);
             }
         }
     }
 
+    // SAFETY: All Objective-C runtime calls execute inside a balanced `AutoreleasePool` on this
+    // thread; class and selector literals (`c"..."`) are valid NUL-terminated C strings; both
+    // `cls` and `pb` are null-checked before messaging; each `objc_msgSend` cast matches the
+    // exact target selector ABI signature.
     unsafe {
         let _pool = AutoreleasePool(objc_autoreleasePoolPush());
         let cls = objc_getClass(c"NSPasteboard".as_ptr());
@@ -205,6 +238,9 @@ pub fn clipboard_sequence_number() -> Option<u64> {
             return None;
         }
         let sel_general = sel_registerName(c"generalPasteboard".as_ptr());
+        // SAFETY: `objc_msgSend` must be cast to the exact target method signature
+        // (`(Class, SEL) -> id`) before calling `+[NSPasteboard generalPasteboard]` so
+        // ARM64 and x86_64 calling conventions match.
         let msg_ptr: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
             std::mem::transmute(objc_msgSend as *const ());
         let pb = msg_ptr(cls, sel_general);
@@ -212,6 +248,8 @@ pub fn clipboard_sequence_number() -> Option<u64> {
             return None;
         }
         let sel_count = sel_registerName(c"changeCount".as_ptr());
+        // SAFETY: `objc_msgSend` must be cast to `(id, SEL) -> NSInteger` (`isize` on 64-bit
+        // macOS) to match `-[NSPasteboard changeCount]`'s exact Objective-C ABI signature.
         let msg_int: unsafe extern "C" fn(*mut c_void, *mut c_void) -> isize =
             std::mem::transmute(objc_msgSend as *const ());
         Some(msg_int(pb, sel_count) as u64)
@@ -228,7 +266,10 @@ pub fn clipboard_sequence_number() -> Option<u64> {
 /// Ordered `(regular, bold)` system font candidates for Windows.
 #[allow(dead_code)]
 pub fn system_font_candidates_windows() -> (&'static [&'static str], &'static [&'static str]) {
-    (&[r"C:\Windows\Fonts\segoeui.ttf"], &[r"C:\Windows\Fonts\seguisb.ttf"])
+    (
+        &[r"C:\Windows\Fonts\segoeui.ttf"],
+        &[r"C:\Windows\Fonts\seguisb.ttf"],
+    )
 }
 
 /// Ordered `(regular, bold)` system font candidates for macOS.
@@ -266,7 +307,10 @@ mod tests {
     #[test]
     fn windows_app_data_dir_resolves_canonical_folder() {
         let dir = app_data_dir_windows(Some(OsStr::new(r"C:\Users\Player\AppData\Local"))).unwrap();
-        assert_eq!(dir, PathBuf::from(r"C:\Users\Player\AppData\Local").join("NemBlitzCaller"));
+        assert_eq!(
+            dir,
+            PathBuf::from(r"C:\Users\Player\AppData\Local").join("NemBlitzCaller")
+        );
         assert_eq!(app_data_dir_windows(None), None);
         assert_eq!(app_data_dir_windows(Some(OsStr::new(""))), None);
     }
@@ -300,12 +344,17 @@ mod tests {
             Some(OsStr::new("/home/player")),
         )
         .unwrap();
-        assert_eq!(xdg, PathBuf::from("/home/player/.xdg").join("NemBlitzCaller"));
+        assert_eq!(
+            xdg,
+            PathBuf::from("/home/player/.xdg").join("NemBlitzCaller")
+        );
 
         let fallback = app_data_dir_unix(None, Some(OsStr::new("/home/player"))).unwrap();
         assert_eq!(
             fallback,
-            PathBuf::from("/home/player").join(".config").join("NemBlitzCaller")
+            PathBuf::from("/home/player")
+                .join(".config")
+                .join("NemBlitzCaller")
         );
         assert_eq!(app_data_dir_unix(None, None), None);
     }
@@ -315,7 +364,10 @@ mod tests {
     fn windows_clipboard_sequence_number_is_available() {
         assert_eq!(map_windows_clipboard_sequence(0), None);
         assert_eq!(map_windows_clipboard_sequence(42), Some(42));
-        assert_eq!(map_windows_clipboard_sequence(u32::MAX), Some(u64::from(u32::MAX)));
+        assert_eq!(
+            map_windows_clipboard_sequence(u32::MAX),
+            Some(u64::from(u32::MAX))
+        );
 
         let seq = clipboard_sequence_number();
         if let Some(n) = seq {
@@ -323,8 +375,8 @@ mod tests {
         }
         // Interactive Windows desktops return a non-zero sequence number; headless CI service
         // sessions without WINSTA_ACCESSCLIPBOARD legitimately return 0 (`None`).
-        let is_ci = std::env::var_os("CI").is_some()
-            || std::env::var_os("GITHUB_ACTIONS").is_some();
+        let is_ci =
+            std::env::var_os("CI").is_some() || std::env::var_os("GITHUB_ACTIONS").is_some();
         if !is_ci {
             assert!(
                 seq.is_some(),
@@ -376,10 +428,17 @@ mod tests {
         )
         .expect_err("simulated StorageFull must return Err");
         assert!(err.contains("prefs.txt"), "unexpected err: {err}");
-        assert_eq!(fs::read(&dest).unwrap(), original, "existing file must remain untouched");
+        assert_eq!(
+            fs::read(&dest).unwrap(),
+            original,
+            "existing file must remain untouched"
+        );
         for entry in fs::read_dir(&dir).unwrap() {
             let name = entry.unwrap().file_name().to_string_lossy().into_owned();
-            assert!(!name.contains(".tmp."), "temp file must be cleaned up on write error: {name}");
+            assert!(
+                !name.contains(".tmp."),
+                "temp file must be cleaned up on write error: {name}"
+            );
         }
 
         // 2. Simulated StorageFull during atomic replace after temp file was written.
@@ -401,10 +460,17 @@ mod tests {
         )
         .expect_err("simulated replace StorageFull must return Err");
         assert!(err.contains("prefs.txt"), "unexpected err: {err}");
-        assert_eq!(fs::read(&dest).unwrap(), original, "existing file must remain untouched");
+        assert_eq!(
+            fs::read(&dest).unwrap(),
+            original,
+            "existing file must remain untouched"
+        );
         for entry in fs::read_dir(&dir).unwrap() {
             let name = entry.unwrap().file_name().to_string_lossy().into_owned();
-            assert!(!name.contains(".tmp."), "temp file must be cleaned up on replace error: {name}");
+            assert!(
+                !name.contains(".tmp."),
+                "temp file must be cleaned up on replace error: {name}"
+            );
         }
 
         let _ = fs::remove_dir_all(&dir);

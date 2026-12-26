@@ -6,13 +6,13 @@
 //! spurious self-reimports, and background wakes fire through a generic thread-safe callback
 //! rather than coupling to `egui::Context`.
 
+#[cfg(not(any(windows, target_os = "macos", test)))]
+use std::sync::Arc;
 #[cfg(any(windows, target_os = "macos", test))]
 use std::sync::{
     Arc, Condvar, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
-#[cfg(not(any(windows, target_os = "macos", test)))]
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::platform;
@@ -272,12 +272,8 @@ impl ClipboardMonitor {
     }
 
     #[cfg(test)]
-    pub fn attach_test_watcher<F>(
-        &mut self,
-        on_wake: WakeCallback,
-        interval: Duration,
-        seq_fn: F,
-    ) where
+    pub fn attach_test_watcher<F>(&mut self, on_wake: WakeCallback, interval: Duration, seq_fn: F)
+    where
         F: FnMut() -> Option<u64> + Send + 'static,
     {
         self.watcher = ClipWatcher::spawn_with(
@@ -594,7 +590,10 @@ mod tests {
         let poll = mon.poll_watch(t0 + Duration::from_secs(5), None);
         assert_eq!(clip.borrow().read_calls, 1);
         assert_eq!(poll.candidate, None);
-        assert_eq!(poll.repaint_after, None, "active idle watcher must not schedule timed repaints");
+        assert_eq!(
+            poll.repaint_after, None,
+            "active idle watcher must not schedule timed repaints"
+        );
         assert_eq!(wakes.load(Ordering::Acquire), 0);
     }
 
@@ -644,7 +643,10 @@ mod tests {
         while wakes.load(Ordering::Acquire) == 0 && Instant::now() < wait_deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(wakes.load(Ordering::Acquire) >= 1, "watcher must invoke wake callback");
+        assert!(
+            wakes.load(Ordering::Acquire) >= 1,
+            "watcher must invoke wake callback"
+        );
 
         let t_wake = t0 + Duration::from_millis(5);
         mon.last_clip_poll = Some(t0);
@@ -693,7 +695,8 @@ mod tests {
         // Sequence becomes unavailable (`None`) -> watcher flags seq_unavailable and timer fallback resumes.
         seq_src.store(0, Ordering::Release);
         let wait_deadline = Instant::now() + Duration::from_secs(1);
-        while !mon.watcher.as_ref().unwrap().is_seq_unavailable() && Instant::now() < wait_deadline {
+        while !mon.watcher.as_ref().unwrap().is_seq_unavailable() && Instant::now() < wait_deadline
+        {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(mon.watcher.as_ref().unwrap().is_seq_unavailable());

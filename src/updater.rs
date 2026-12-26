@@ -21,8 +21,7 @@ use url::{Host, Url};
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const GITHUB_LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/Nemreaper/Nem-Blitz-Caller/releases/latest";
-pub const GITHUB_RELEASES_PREFIX: &str =
-    "https://github.com/Nemreaper/Nem-Blitz-Caller/releases/";
+pub const GITHUB_RELEASES_PREFIX: &str = "https://github.com/Nemreaper/Nem-Blitz-Caller/releases/";
 pub const GITHUB_RELEASES_URL: &str =
     "https://github.com/Nemreaper/Nem-Blitz-Caller/releases/latest";
 
@@ -56,7 +55,11 @@ impl SemVer {
         if parts.next().is_some() {
             return None;
         }
-        Some(Self { major, minor, patch })
+        Some(Self {
+            major,
+            minor,
+            patch,
+        })
     }
 
     /// Parses a GitHub release tag of the form `vX.Y.Z` (strict 3-component ASCII SemVer).
@@ -106,7 +109,10 @@ impl BuildVersion {
             None => (without_build, false),
         };
         let core = SemVer::parse_strict(core_str)?;
-        Some(Self { core, is_prerelease })
+        Some(Self {
+            core,
+            is_prerelease,
+        })
     }
 }
 
@@ -184,10 +190,16 @@ fn summarize_release_body(body: Option<&str>) -> Option<String> {
 }
 
 #[cfg(test)]
-fn evaluate_release_json(json_bytes: &[u8], current: &SemVer) -> Result<Option<ReleaseInfo>, String> {
+fn evaluate_release_json(
+    json_bytes: &[u8],
+    current: &SemVer,
+) -> Result<Option<ReleaseInfo>, String> {
     evaluate_release_json_for_build(
         json_bytes,
-        &BuildVersion { core: *current, is_prerelease: false },
+        &BuildVersion {
+            core: *current,
+            is_prerelease: false,
+        },
     )
 }
 
@@ -221,11 +233,12 @@ fn evaluate_release_json_for_build(
     }
 
     let canonical_tag_url = format!("{GITHUB_RELEASES_PREFIX}tag/v{latest}");
-    let release_url = if !release.html_url.is_empty() && validate_release_url(&release.html_url).is_ok() {
-        release.html_url
-    } else {
-        canonical_tag_url
-    };
+    let release_url =
+        if !release.html_url.is_empty() && validate_release_url(&release.html_url).is_ok() {
+            release.html_url
+        } else {
+            canonical_tag_url
+        };
 
     Ok(Some(ReleaseInfo {
         version: latest.to_string(),
@@ -404,8 +417,8 @@ fn fetch_with_manual_redirects<T: HttpTransport>(
         if remaining.is_zero() {
             return Err("request timed out".to_string());
         }
-        let accept = (current.host_str() == Some("api.github.com"))
-            .then_some("application/vnd.github+json");
+        let accept =
+            (current.host_str() == Some("api.github.com")).then_some("application/vnd.github+json");
         let resp = transport.get(&current, &user_agent, accept, remaining)?;
         if matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
             if hop == MAX_REDIRECT_HOPS {
@@ -502,6 +515,8 @@ pub fn open_url_in_browser(raw_url: &str) {
 
         const SW_SHOWNORMAL: i32 = 1;
 
+        // SAFETY: Declares Win32 `ShellExecuteW` from `shell32.dll` using the Windows `system` ABI
+        // (`HWND`, `PCWSTR`, `PCWSTR`, `PCWSTR`, `PCWSTR`, `INT` -> `HINSTANCE`) matching ShellAPI.h.
         #[link(name = "shell32")]
         unsafe extern "system" {
             fn ShellExecuteW(
@@ -514,8 +529,14 @@ pub fn open_url_in_browser(raw_url: &str) {
             ) -> isize;
         }
 
-        let op: Vec<u16> = OsStr::new("open").encode_wide().chain(std::iter::once(0)).collect();
-        let target: Vec<u16> = OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect();
+        let op: Vec<u16> = OsStr::new("open")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let target: Vec<u16> = OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
         // SAFETY: `op` and `target` are NUL-terminated UTF-16 strings that outlive the FFI call.
         unsafe {
             let _ = ShellExecuteW(
@@ -793,11 +814,19 @@ mod tests {
             "v00.3.0",
             "",
         ] {
-            assert_eq!(SemVer::parse_release_tag(bad), None, "expected reject for {bad:?}");
+            assert_eq!(
+                SemVer::parse_release_tag(bad),
+                None,
+                "expected reject for {bad:?}"
+            );
         }
 
         for bad in ["01.2.3", "1.02.3", "1.2.03", "00.0.0", "0.00.0", "0.0.00"] {
-            assert_eq!(SemVer::parse_strict(bad), None, "expected reject for {bad:?}");
+            assert_eq!(
+                SemVer::parse_strict(bad),
+                None,
+                "expected reject for {bad:?}"
+            );
         }
         assert!(SemVer::parse_strict("0.3.0").is_some());
         assert!(SemVer::parse_strict("0.0.0").is_some());
@@ -840,7 +869,9 @@ mod tests {
             "html_url": "https://github.com/Nemreaper/Nem-Blitz-Caller/releases/tag/v0.4.1",
             "body": "## What's new\n- **Compact drawers** and clean indicators\n"
         }"###;
-        let info = evaluate_release_json(valid, &current).unwrap().expect("expected update");
+        let info = evaluate_release_json(valid, &current)
+            .unwrap()
+            .expect("expected update");
         assert_eq!(info.version, "0.4.1");
         assert_eq!(
             info.summary.as_deref(),
@@ -962,7 +993,10 @@ mod tests {
             "https://api.github.com/repos\n/evil",
             "https://api.github.com/repos /evil",
         ] {
-            assert!(validate_https_url(bad).is_err(), "expected reject for {bad:?}");
+            assert!(
+                validate_https_url(bad).is_err(),
+                "expected reject for {bad:?}"
+            );
         }
 
         let current = BuildVersion::parse("0.8.0").unwrap();
@@ -977,10 +1011,19 @@ mod tests {
 
         // 1. Multi-hop 301/302/307/308 redirects across api.github.com -> github.com strip Accept off api.github.com.
         let transport = StubTransport::new(vec![
-            StubReply::redirect(301, Some("/repos/Nemreaper/Nem-Blitz-Caller/releases/latest?v=1")),
-            StubReply::redirect(302, Some("https://github.com/Nemreaper/Nem-Blitz-Caller/releases/latest")),
+            StubReply::redirect(
+                301,
+                Some("/repos/Nemreaper/Nem-Blitz-Caller/releases/latest?v=1"),
+            ),
+            StubReply::redirect(
+                302,
+                Some("https://github.com/Nemreaper/Nem-Blitz-Caller/releases/latest"),
+            ),
             StubReply::redirect(307, Some("/Nemreaper/Nem-Blitz-Caller/releases/tag/v0.9.5")),
-            StubReply::redirect(308, Some("https://api.github.com/repos/Nemreaper/Nem-Blitz-Caller/releases/latest")),
+            StubReply::redirect(
+                308,
+                Some("https://api.github.com/repos/Nemreaper/Nem-Blitz-Caller/releases/latest"),
+            ),
             StubReply::ok_json(release_json),
         ]);
         let info = fetch_and_evaluate(&transport, GITHUB_LATEST_RELEASE_API, &current, deadline)
@@ -1001,11 +1044,26 @@ mod tests {
         );
         assert_eq!(reqs[4].url, GITHUB_LATEST_RELEASE_API);
         assert!(reqs[0].user_agent.starts_with("Nem-Blitz-Caller/"));
-        assert_eq!(reqs[0].accept.as_deref(), Some("application/vnd.github+json"));
-        assert_eq!(reqs[1].accept.as_deref(), Some("application/vnd.github+json"));
-        assert_eq!(reqs[2].accept, None, "Accept header must be stripped on github.com hop");
-        assert_eq!(reqs[3].accept, None, "Accept header must stay stripped on relative github.com hop");
-        assert_eq!(reqs[4].accept.as_deref(), Some("application/vnd.github+json"));
+        assert_eq!(
+            reqs[0].accept.as_deref(),
+            Some("application/vnd.github+json")
+        );
+        assert_eq!(
+            reqs[1].accept.as_deref(),
+            Some("application/vnd.github+json")
+        );
+        assert_eq!(
+            reqs[2].accept, None,
+            "Accept header must be stripped on github.com hop"
+        );
+        assert_eq!(
+            reqs[3].accept, None,
+            "Accept header must stay stripped on relative github.com hop"
+        );
+        assert_eq!(
+            reqs[4].accept.as_deref(),
+            Some("application/vnd.github+json")
+        );
 
         // 2. Missing Location header on redirect fails immediately.
         let missing_loc = StubTransport::new(vec![StubReply::redirect(302, None)]);
@@ -1021,7 +1079,11 @@ mod tests {
         let err = fetch_and_evaluate(&evil_hop, GITHUB_LATEST_RELEASE_API, &current, deadline)
             .unwrap_err();
         assert!(err.contains("disallowed host"), "unexpected err: {err}");
-        assert_eq!(evil_hop.recorded().len(), 1, "must never issue request to evil host");
+        assert_eq!(
+            evil_hop.recorded().len(),
+            1,
+            "must never issue request to evil host"
+        );
 
         // 4. Exceeding MAX_REDIRECT_HOPS fails cleanly.
         let too_many = StubTransport::new(
@@ -1051,9 +1113,12 @@ mod tests {
             content_length: Some(MAX_METADATA_BYTES + 1),
             body: b"{}".to_vec(),
         }]);
-        let err = fetch_and_evaluate(&big_cl, GITHUB_LATEST_RELEASE_API, &current, deadline)
-            .unwrap_err();
-        assert!(err.contains("size cap"), "expected size cap err for Content-Length, got: {err}");
+        let err =
+            fetch_and_evaluate(&big_cl, GITHUB_LATEST_RELEASE_API, &current, deadline).unwrap_err();
+        assert!(
+            err.contains("size cap"),
+            "expected size cap err for Content-Length, got: {err}"
+        );
 
         // 7. Oversized streaming body without Content-Length rejected by bounded reader.
         let big_stream = StubTransport::new(vec![StubReply {
@@ -1064,14 +1129,20 @@ mod tests {
         }]);
         let err = fetch_and_evaluate(&big_stream, GITHUB_LATEST_RELEASE_API, &current, deadline)
             .unwrap_err();
-        assert!(err.contains("size cap"), "expected size cap err for stream, got: {err}");
+        assert!(
+            err.contains("size cap"),
+            "expected size cap err for stream, got: {err}"
+        );
     }
 
     #[test]
     fn release_url_validation_enforces_github_releases_prefix_and_safe_chars() {
         assert!(validate_release_url(GITHUB_RELEASES_URL).is_ok());
         assert!(
-            validate_release_url("https://github.com/Nemreaper/Nem-Blitz-Caller/releases/tag/v0.4.1").is_ok()
+            validate_release_url(
+                "https://github.com/Nemreaper/Nem-Blitz-Caller/releases/tag/v0.4.1"
+            )
+            .is_ok()
         );
 
         for bad in [
@@ -1085,7 +1156,10 @@ mod tests {
             "https://github.com/Nemreaper/Nem-Blitz-Caller/releases/tag/v0.4.1 calc",
             "",
         ] {
-            assert!(validate_release_url(bad).is_err(), "expected reject for {bad:?}");
+            assert!(
+                validate_release_url(bad).is_err(),
+                "expected reject for {bad:?}"
+            );
         }
     }
 
@@ -1097,7 +1171,8 @@ mod tests {
         let info = ReleaseInfo {
             version: "0.4.1".to_string(),
             summary: Some("Compact drawers".to_string()),
-            release_url: "https://github.com/Nemreaper/Nem-Blitz-Caller/releases/tag/v0.4.1".to_string(),
+            release_url: "https://github.com/Nemreaper/Nem-Blitz-Caller/releases/tag/v0.4.1"
+                .to_string(),
         };
 
         ctrl.state = UpdaterState::Available(info);
@@ -1118,7 +1193,10 @@ mod tests {
         impl Read for StallingReader {
             fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
                 std::thread::sleep(Duration::from_millis(5));
-                Err(io::Error::new(io::ErrorKind::TimedOut, "simulated read timeout"))
+                Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "simulated read timeout",
+                ))
             }
         }
 
@@ -1134,7 +1212,10 @@ mod tests {
         let mut cursor = io::Cursor::new(oversized);
         let deadline = Instant::now() + Duration::from_secs(2);
         let err = read_bounded_from_reader(&mut cursor, MAX_METADATA_BYTES, deadline).unwrap_err();
-        assert!(err.contains("size cap"), "expected size cap error, got: {err}");
+        assert!(
+            err.contains("size cap"),
+            "expected size cap error, got: {err}"
+        );
 
         struct RefusedReader;
         impl Read for RefusedReader {
@@ -1144,7 +1225,10 @@ mod tests {
         }
         let mut refused = RefusedReader;
         let err = read_bounded_from_reader(&mut refused, MAX_METADATA_BYTES, deadline).unwrap_err();
-        assert!(err.contains("offline"), "expected immediate non-retryable error, got: {err}");
+        assert!(
+            err.contains("offline"),
+            "expected immediate non-retryable error, got: {err}"
+        );
     }
 
     #[test]
@@ -1181,7 +1265,11 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         ctrl.state = UpdaterState::Checking { manual: false };
         ctrl.rx = Some(rx);
-        tx.send(WorkerEvent::CheckDone { manual: false, result: Err(()) }).unwrap();
+        tx.send(WorkerEvent::CheckDone {
+            manual: false,
+            result: Err(()),
+        })
+        .unwrap();
         ctrl.poll();
         assert_eq!(ctrl.state(), &UpdaterState::Idle);
         assert!(!ctrl.drawer_open());
@@ -1190,7 +1278,11 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         ctrl.state = UpdaterState::Checking { manual: true };
         ctrl.rx = Some(rx);
-        tx.send(WorkerEvent::CheckDone { manual: true, result: Err(()) }).unwrap();
+        tx.send(WorkerEvent::CheckDone {
+            manual: true,
+            result: Err(()),
+        })
+        .unwrap();
         ctrl.poll();
         assert!(matches!(ctrl.state(), UpdaterState::Error { .. }));
         assert!(ctrl.drawer_open());
@@ -1204,7 +1296,10 @@ mod tests {
         ctrl.rx = Some(rx);
         drop(tx);
         ctrl.poll();
-        assert!(!ctrl.is_busy(), "disconnected worker must clear Checking state");
+        assert!(
+            !ctrl.is_busy(),
+            "disconnected worker must clear Checking state"
+        );
         assert!(matches!(ctrl.state(), UpdaterState::Error { .. }));
     }
 
@@ -1249,7 +1344,15 @@ mod tests {
         );
 
         // Unparseable current version returns Err (never silently Ok(None)).
-        for bad in ["", "not-a-version", "0.9", "0.9.0-", "0.9.0+", "0.9.0-rc..1", "01.0.0-rc.1"] {
+        for bad in [
+            "",
+            "not-a-version",
+            "0.9",
+            "0.9.0-",
+            "0.9.0+",
+            "0.9.0-rc..1",
+            "01.0.0-rc.1",
+        ] {
             assert!(
                 evaluate_release_json_for_version(release_090, bad).is_err(),
                 "expected Err for unparseable current version {bad:?}"
@@ -1318,8 +1421,14 @@ mod tests {
             panic_ctrl.poll();
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(!panic_ctrl.is_busy(), "controller must recover from panicking worker");
-        assert!(woke.load(Ordering::Acquire), "wake callback must fire even on worker panic unwind");
+        assert!(
+            !panic_ctrl.is_busy(),
+            "controller must recover from panicking worker"
+        );
+        assert!(
+            woke.load(Ordering::Acquire),
+            "wake callback must fire even on worker panic unwind"
+        );
         assert!(matches!(panic_ctrl.state(), UpdaterState::Error { .. }));
         assert!(panic_ctrl.drawer_open());
 

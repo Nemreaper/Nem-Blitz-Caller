@@ -80,8 +80,11 @@ impl BlitzApp {
 
         // Track whether the pointer is inside the strategy area so cards never collapse under the mouse.
         let strat_rect = ui.available_rect_before_wrap();
-        let pointer_in_strat =
-            ctx.input(|i| i.pointer.hover_pos().is_some_and(|pos| strat_rect.contains(pos)));
+        let pointer_in_strat = ctx.input(|i| {
+            i.pointer
+                .hover_pos()
+                .is_some_and(|pos| strat_rect.contains(pos))
+        });
         if !pointer_in_strat {
             self.defer_collapse = false;
             self.held_open.clear();
@@ -93,7 +96,12 @@ impl BlitzApp {
             scroll_next = Some(true);
         }
 
-        let quick_count = self.session.plan().sections.get(3).map_or(0, |s| s.lines.len());
+        let quick_count = self
+            .session
+            .plan()
+            .sections
+            .get(3)
+            .map_or(0, |s| s.lines.len());
         let max_quick_key = quick_count.clamp(1, 9);
 
         let reset_scroll_now = std::mem::take(&mut self.reset_scroll);
@@ -139,7 +147,9 @@ impl BlitzApp {
     ) {
         let next = self.session.next_opener_line();
         let total_opener = self.session.plan().opener_end;
-        let copied_opener = (0..total_opener).filter(|&i| self.session.copied()[i]).count();
+        let copied_opener = (0..total_opener)
+            .filter(|&i| self.session.copied()[i])
+            .count();
         let opener_done = !self.session.team().is_empty() && total_opener > 0 && next.is_none();
 
         let split_header = avail_w < 740.0;
@@ -149,9 +159,18 @@ impl BlitzApp {
             avail_w < 430.0
         };
         let quick_in_clip = self.session.active_quick_last_label();
-        let quick_count = self.session.plan().sections.get(3).map_or(0, |s| s.lines.len());
+        let quick_count = self
+            .session
+            .plan()
+            .sections
+            .get(3)
+            .map_or(0, |s| s.lines.len());
         let max_quick_key = quick_count.clamp(1, 9);
-        let empty_team_lbl = if self.match_view { "Edit team" } else { "Add team" };
+        let empty_team_lbl = if self.match_view {
+            "Edit team"
+        } else {
+            "Add team"
+        };
 
         let (progress_text, progress_col) = if tight_header {
             if self.session.team().is_empty() && next.is_none() {
@@ -164,13 +183,22 @@ impl BlitzApp {
                 (format!("{copied_opener}/{total_opener} · Space"), TEXT_WEAK)
             }
         } else if self.session.team().is_empty() {
-            (format!("{copied_opener}/{total_opener} · {empty_team_lbl}"), TEXT_WEAK)
+            (
+                format!("{copied_opener}/{total_opener} · {empty_team_lbl}"),
+                TEXT_WEAK,
+            )
         } else if opener_done {
             (format!("{copied_opener}/{total_opener} · Complete"), GREEN)
         } else if quick_in_clip.is_some() && copied_opener > 0 {
-            (format!("{copied_opener}/{total_opener} · Last: Quick"), GREEN)
+            (
+                format!("{copied_opener}/{total_opener} · Last: Quick"),
+                GREEN,
+            )
         } else {
-            (format!("{copied_opener}/{total_opener} · Space = next"), TEXT_WEAK)
+            (
+                format!("{copied_opener}/{total_opener} · Space = next"),
+                TEXT_WEAK,
+            )
         };
         let progress_tip = match self.session.active_last_clipboard() {
             Some((lbl, true)) if !opener_done && copied_opener > 0 => format!(
@@ -190,9 +218,16 @@ impl BlitzApp {
                     self.render_side_controls(ui, tight_header);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let any = self.session.any_copied();
-                        let reset_resp =
-                            small_button(ui, if tight_header { "Reset" } else { "Reset copied" }, any)
-                                .on_hover_text(format!("Reset copied markers ({CMD_KEY_LABEL}+Z undoes)"));
+                        let reset_resp = small_button(
+                            ui,
+                            if tight_header {
+                                "Reset"
+                            } else {
+                                "Reset copied"
+                            },
+                            any,
+                        )
+                        .on_hover_text(format!("Reset copied markers ({CMD_KEY_LABEL}+Z undoes)"));
                         if reset_resp.clicked() {
                             clear_focus(ui, reset_resp.id);
                             let eff = self.session.reset_copied(self.match_view);
@@ -230,9 +265,14 @@ impl BlitzApp {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let any = self.session.any_copied();
-                        let reset_label = if tight_header { "Reset" } else { "Reset copied" };
-                        let reset_resp = small_button(ui, reset_label, any)
-                            .on_hover_text(format!("Reset copied markers ({CMD_KEY_LABEL}+Z undoes)"));
+                        let reset_label = if tight_header {
+                            "Reset"
+                        } else {
+                            "Reset copied"
+                        };
+                        let reset_resp = small_button(ui, reset_label, any).on_hover_text(format!(
+                            "Reset copied markers ({CMD_KEY_LABEL}+Z undoes)"
+                        ));
                         if reset_resp.clicked() {
                             clear_focus(ui, reset_resp.id);
                             let eff = self.session.reset_copied(self.match_view);
@@ -486,7 +526,11 @@ impl BlitzApp {
         } else {
             28.0
         };
-        let dock_row_gap = if compact_cards || medium_match { 4.0 } else { 5.0 };
+        let dock_row_gap = if compact_cards || medium_match {
+            4.0
+        } else {
+            5.0
+        };
         let dock_cols = if avail_w >= 680.0 { 3 } else { 2 };
         let dock_w = (avail_w - 12.0).max(200.0);
         let measured_grid_h = self
@@ -526,7 +570,8 @@ impl BlitzApp {
         };
         let top_h = (total_h - dock_h - sep_h).max(110.0);
 
-        let mid_first = opener_done && (self.was_mid_first || (!self.session.opener_flashing() && allow_collapse));
+        let mid_first = opener_done
+            && (self.was_mid_first || (!self.session.opener_flashing() && allow_collapse));
         let reopened_opener = self.was_mid_first && !mid_first;
         if reopened_opener {
             scroll_next = Some(true);
@@ -554,7 +599,11 @@ impl BlitzApp {
                 for (pos, idx) in top_order.into_iter().enumerate() {
                     if let Some(sec) = self.session.plan().sections.get(idx) {
                         if pos > 0 {
-                            ui.add_space(if compact_cards || medium_match { 2.0 } else { 4.0 });
+                            ui.add_space(if compact_cards || medium_match {
+                                2.0
+                            } else {
+                                4.0
+                            });
                         }
                         self.render_section(
                             ui,
@@ -793,9 +842,9 @@ impl BlitzApp {
         let bar_h = 22.0;
         let pad_x = 8.0;
         let prefix_text = "ENEMY";
-        let prefix_g = ui
-            .painter()
-            .layout_no_wrap(prefix_text.to_string(), font_bold(10.5), ACCENT);
+        let prefix_g =
+            ui.painter()
+                .layout_no_wrap(prefix_text.to_string(), font_bold(10.5), ACCENT);
         let body_x_offset = pad_x + prefix_g.size().x + 8.0;
         let max_body_w = (width - body_x_offset - pad_x).max(40.0);
         let body_font = font(11.5);
@@ -846,21 +895,25 @@ impl BlitzApp {
         p.rect_filled(rect, r, mix(CARD, ACCENT, 0.08));
         p.rect_stroke(rect, r, Stroke::new(1.0, ACCENT_DIM), StrokeKind::Inside);
         p.galley(
-            egui::pos2(rect.left() + pad_x, rect.center().y - prefix_g.size().y * 0.5),
+            egui::pos2(
+                rect.left() + pad_x,
+                rect.center().y - prefix_g.size().y * 0.5,
+            ),
             prefix_g,
             ACCENT,
         );
 
-        let mut job = LayoutJob::single_section(
-            body_text.clone(),
-            egui::TextFormat::simple(body_font, TEXT),
-        );
+        let mut job =
+            LayoutJob::single_section(body_text.clone(), egui::TextFormat::simple(body_font, TEXT));
         job.wrap.max_width = max_body_w;
         job.wrap.max_rows = 1;
         job.wrap.break_anywhere = true;
         let body_g = p.layout_job(job);
         p.galley(
-            egui::pos2(rect.left() + body_x_offset, rect.center().y - body_g.size().y * 0.5),
+            egui::pos2(
+                rect.left() + body_x_offset,
+                rect.center().y - body_g.size().y * 0.5,
+            ),
             body_g,
             TEXT,
         );
@@ -985,7 +1038,13 @@ impl BlitzApp {
             return;
         }
         if sec.is_quick {
-            self.render_quick_grid(ui, sec, opts.dense_quick_h.unwrap_or(28.0), opts.quick_cols, clicked);
+            self.render_quick_grid(
+                ui,
+                sec,
+                opts.dense_quick_h.unwrap_or(28.0),
+                opts.quick_cols,
+                clicked,
+            );
         } else {
             let plan = self.session.plan();
             let copied = self.session.copied();

@@ -1,8 +1,8 @@
 //! Content file: Silvershard Mines (carts on 3 tracks: lava, mid, top).
 
 use super::common::*;
-use super::{c, Callout, Map, MapPlan, Side};
-use crate::comp::{group, one, Lean, Picker, Team, MAX_TEAM};
+use super::{Callout, Map, MapPlan, Side, c};
+use crate::comp::{Lean, MAX_TEAM, Picker, Team, group, one};
 use crate::specs::Spec;
 
 pub fn plan(_side: Side, team: &Team) -> MapPlan {
@@ -10,12 +10,21 @@ pub fn plan(_side: Side, team: &Team) -> MapPlan {
     MapPlan {
         pregate: vec![
             open,
-            c("Rule", "Carts move for whoever has more bodies in the circle and only score while we hold them. Fight in the circle, not tunnels."),
+            c(
+                "Rule",
+                "Carts move for whoever has more bodies in the circle and only score while we hold them. Fight in the circle, not tunnels.",
+            ),
         ],
         assignments,
         mid: vec![
-            c("Carts", "Push the cart closest to its depot first. After a wipe, move to the next cart instead of chasing a lost one. Flip switches our way."),
-            c("Circle", "Stay in the circle and don't die in it, deaths there give them bonus control. One cart from winning, all 8 go."),
+            c(
+                "Carts",
+                "Push the cart closest to its depot first. After a wipe, move to the next cart instead of chasing a lost one. Flip switches our way.",
+            ),
+            c(
+                "Circle",
+                "Stay in the circle and don't die in it, deaths there give them bonus control. One cart from winning, all 8 go.",
+            ),
         ],
         quick: vec![
             c("Lava won - 2 mid", "Lava won - 2 go to mid"),
@@ -72,26 +81,49 @@ fn build_messages(team: &Team) -> (Callout, Vec<Callout>) {
     mid.extend(mid_dps.iter().copied());
 
     let anchor_key = |s: &Spec| n(s.duel) * 3 + n(s.sitter) * 2 - n(s.stealth);
-    let anchor = if tank.is_none() && full { p.peek(dps, anchor_key) } else { None };
+    let anchor = if tank.is_none() && full {
+        p.peek(dps, anchor_key)
+    } else {
+        None
+    };
     let anchor_note = match anchor {
         Some(a) => format!(" (no tank, {} anchor circle)", one(team, a)),
         None => String::new(),
     };
-    let ranged_note = if sm.lean() == Lean::Ranged { ", ranged stay inside the edge" } else { "" };
-    let open = c("Open", format!("Main group takes Lava{anchor_note}{ranged_note}. Nobody top."));
+    let ranged_note = if sm.lean() == Lean::Ranged {
+        ", ranged stay inside the edge"
+    } else {
+        ""
+    };
+    let open = c(
+        "Open",
+        format!("Main group takes Lava{anchor_note}{ranged_note}. Nobody top."),
+    );
 
-    let more = want_mid_dps.saturating_sub(mid_dps.len()).min(MAX_TEAM - team.len());
+    let more = want_mid_dps
+        .saturating_sub(mid_dps.len())
+        .min(MAX_TEAM - team.len());
     let main_text = if !mid.is_empty() || more > 0 {
         let switch = mid
             .iter()
             .copied()
             .filter(|&i| dps(team.spec(i)))
-            .max_by_key(|&i| (n(team.spec(i).stealth) + n(team.spec(i).mobility), std::cmp::Reverse(i)))
+            .max_by_key(|&i| {
+                (
+                    n(team.spec(i).stealth) + n(team.spec(i).mobility),
+                    std::cmp::Reverse(i),
+                )
+            })
             .or_else(|| {
                 mid.iter()
                     .copied()
                     .filter(|&i| !is_healer(team.spec(i)))
-                    .max_by_key(|&i| (n(team.spec(i).stealth) + n(team.spec(i).mobility), std::cmp::Reverse(i)))
+                    .max_by_key(|&i| {
+                        (
+                            n(team.spec(i).stealth) + n(team.spec(i).mobility),
+                            std::cmp::Reverse(i),
+                        )
+                    })
             });
         let switch_tail = match switch {
             Some(s) => format!(" {} flips switches toward us.", one(team, s)),
@@ -105,10 +137,15 @@ fn build_messages(team: &Team) -> (Callout, Vec<Callout>) {
         let single = mid.len() == 1 && more == 0;
         let take = if single { "takes" } else { "take" };
         let peel = if single { "peels" } else { "peel" };
-        let heal_tail = if !full && h.len() < 2 { " Second healer joins mid if we get one." } else { "" };
+        let heal_tail = if !full && h.len() < 2 {
+            " Second healer joins mid if we get one."
+        } else {
+            ""
+        };
         format!("{who} {take} mid cart and {peel}.{switch_tail}{heal_tail}")
     } else {
-        "Win Lava first, then push the cart closest to its depot and flip switches our way.".to_string()
+        "Win Lava first, then push the cart closest to its depot and flip switches our way."
+            .to_string()
     };
     let mut assignments = vec![c("Main", main_text)];
 
@@ -141,7 +178,10 @@ fn build_messages(team: &Team) -> (Callout, Vec<Callout>) {
         let kv = if k.len() == 1 { "knocks" } else { "knock" };
         notes.push(note(
             NotePriority::MapUtility,
-            format!("{} {kv} them out of the circle before fears.", cap_first(&group(team, &k))),
+            format!(
+                "{} {kv} them out of the circle before fears.",
+                cap_first(&group(team, &k))
+            ),
         ));
     }
     if let Some(g) = grip_clause(team, &all, None, Some("them out of our circle")) {
