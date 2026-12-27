@@ -185,6 +185,17 @@ pub enum HoverCollapseEffect {
     },
 }
 
+/// Lifecycle signal for `PlanStore` emitted by atomic `MatchSession` mutators.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum PlanEffect {
+    #[default]
+    None,
+    /// Clear active plan handle so the next save starts a new plan file.
+    Reset,
+    /// Same-context bridge import applied; `PlanStore` checks lobby continuation and updates or rotates.
+    SameContextBridgeImport,
+}
+
 /// Compact UI side effects emitted by atomic `MatchSession` mutators.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct SessionEffects {
@@ -198,6 +209,7 @@ pub struct SessionEffects {
     /// Bidirectional Match view transition (`Some(false)` on New match, `Some(true)` on Undo).
     pub set_match_view: Option<bool>,
     pub notice: NoticeEffect,
+    pub plan_effect: PlanEffect,
 }
 
 #[derive(Clone)]
@@ -524,6 +536,9 @@ impl MatchSession {
         self.last_imported_nbc = Some(raw.trim().to_string());
         if !same_context {
             self.clear_copied_state(&mut eff);
+            eff.plan_effect = PlanEffect::Reset;
+        } else {
+            eff.plan_effect = PlanEffect::SameContextBridgeImport;
         }
         self.reconcile_preserving_copied();
         if skipped > 0 {
@@ -547,7 +562,10 @@ impl MatchSession {
         if self.map == map {
             return SessionEffects::default();
         }
-        let mut eff = SessionEffects::default();
+        let mut eff = SessionEffects {
+            plan_effect: PlanEffect::Reset,
+            ..Default::default()
+        };
         self.push_undo_labeled("map change", true, false, in_match_view);
         self.map = map;
         self.reconcile_for_new_map(&mut eff);
@@ -558,7 +576,10 @@ impl MatchSession {
         if self.side == side {
             return SessionEffects::default();
         }
-        let mut eff = SessionEffects::default();
+        let mut eff = SessionEffects {
+            plan_effect: PlanEffect::Reset,
+            ..Default::default()
+        };
         self.push_undo_labeled("side change", true, false, in_match_view);
         self.side = side;
         self.pending_partial_import = None;
@@ -645,7 +666,13 @@ impl MatchSession {
         self.push_undo_labeled("clear team", false, false, in_match_view);
         self.team.clear();
         self.reconcile_preserving_copied();
-        (true, SessionEffects::default())
+        (
+            true,
+            SessionEffects {
+                plan_effect: PlanEffect::Reset,
+                ..Default::default()
+            },
+        )
     }
 
     pub fn inc_enemy_stealth(&mut self, in_match_view: bool) -> (bool, SessionEffects) {
@@ -746,7 +773,10 @@ impl MatchSession {
     }
 
     pub fn new_match(&mut self, in_match_view: bool) -> SessionEffects {
-        let mut eff = SessionEffects::default();
+        let mut eff = SessionEffects {
+            plan_effect: PlanEffect::Reset,
+            ..Default::default()
+        };
         self.push_undo_labeled("new match", true, true, in_match_view);
         self.team.clear();
         if let Some(id) = self.my_spec {

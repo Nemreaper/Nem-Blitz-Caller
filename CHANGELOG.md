@@ -2,6 +2,17 @@
 
 All notable changes to **Nem: Blitz Caller** are documented in this file.
 
+## [1.1.0] - 2026-12-27
+
+### Blitz Review Plan Producer
+- **Map Instance IDs & Bridge Parity:** Added `Map::instance_ids()` across all 9 active Battleground Blitz maps with automated Lua-to-Rust parity checks against `NemBlitzBridge.lua`.
+- **Atomic JSON Plan Store (`PlanStore`):** Added binary-only `schema_version = 1` JSON plan-and-call persistence (`<plans_dir>/<utc_ms>-<map>.json`) capturing active pre-gate plans, Blizzard numeric `wow_spec_id` ally/enemy rosters, and timestamped copied calls via atomic writes, match rotation, and strict 100-file pruning.
+- **Configurable Plans Directory:** Added `--plans-dir <path>` CLI override with `--plans-dir` > `NEM_BLITZ_PLANS_DIR` > `app_data_dir()/plans` precedence for downstream Blitz review consumers.
+
+### Documentation & Reliability
+- **macOS Gatekeeper First-Launch Guide:** Promoted the `xattr -cr "/Applications/Nem Blitz Caller.app"` quarantine clearance instructions in `README.md` alongside the System Settings fallback.
+- **macOS UI Test Stability:** Eliminated a 500ms debounce timing race in the Match-view self-update UI test on macOS.
+
 ## [1.0.0] - 2026-12-26
 
 ### In-App Self-Updater

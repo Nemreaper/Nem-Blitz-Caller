@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const APP_DIR_NAME: &str = "NemBlitzCaller";
 pub const PREFS_FILE_NAME: &str = "prefs.txt";
+pub const PLANS_DIR_NAME: &str = "plans";
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -74,6 +75,31 @@ pub fn app_data_dir() -> Option<PathBuf> {
 /// Full path to `prefs.txt` inside the persistent per-user data directory.
 pub fn prefs_path() -> Option<PathBuf> {
     app_data_dir().map(|dir| dir.join(PREFS_FILE_NAME))
+}
+
+/// Resolves the Blitz plans directory with precedence:
+/// `--plans-dir` > `NEM_BLITZ_PLANS_DIR` > `app_data_dir()/plans`.
+pub fn resolve_plans_dir(
+    cli_plans_dir: Option<&OsStr>,
+    env_plans_dir: Option<&OsStr>,
+    app_data: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(cli) = non_empty_os(cli_plans_dir) {
+        return Some(PathBuf::from(cli));
+    }
+    if let Some(env) = non_empty_os(env_plans_dir) {
+        return Some(PathBuf::from(env));
+    }
+    app_data.map(|dir| dir.join(PLANS_DIR_NAME))
+}
+
+/// Persistent Blitz plans directory for the active OS and overrides.
+pub fn plans_dir(cli_plans_dir: Option<&Path>) -> Option<PathBuf> {
+    resolve_plans_dir(
+        cli_plans_dir.map(Path::as_os_str),
+        std::env::var_os("NEM_BLITZ_PLANS_DIR").as_deref(),
+        app_data_dir(),
+    )
 }
 
 #[cfg(windows)]
@@ -474,5 +500,41 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_plans_dir_follows_cli_env_app_data_precedence() {
+        let app = Some(PathBuf::from(
+            r"C:\Users\Player\AppData\Local\NemBlitzCaller",
+        ));
+
+        // 1. CLI `--plans-dir` beats env and app_data_dir.
+        assert_eq!(
+            resolve_plans_dir(
+                Some(OsStr::new("/tmp/cli-plans")),
+                Some(OsStr::new("/tmp/env-plans")),
+                app.clone(),
+            ),
+            Some(PathBuf::from("/tmp/cli-plans"))
+        );
+
+        // 2. Empty CLI falls through to `NEM_BLITZ_PLANS_DIR`.
+        assert_eq!(
+            resolve_plans_dir(
+                Some(OsStr::new("")),
+                Some(OsStr::new("/tmp/env-plans")),
+                app.clone(),
+            ),
+            Some(PathBuf::from("/tmp/env-plans"))
+        );
+
+        // 3. Empty env falls through to `app_data_dir()/plans`.
+        assert_eq!(
+            resolve_plans_dir(None, Some(OsStr::new("")), app.clone()),
+            Some(PathBuf::from(r"C:\Users\Player\AppData\Local\NemBlitzCaller").join("plans"))
+        );
+
+        // 4. Missing all sources yields None (disabled).
+        assert_eq!(resolve_plans_dir(None, None, None), None);
     }
 }

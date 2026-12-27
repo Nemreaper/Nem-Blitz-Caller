@@ -24,11 +24,17 @@ The optional **NemBlitzBridge** addon is bundled inside the desktop app and inst
 
 - **Uninstall (Windows installer):** Close Nem: Blitz Caller first, then uninstall via **Settings → Apps → Installed apps** (Add/Remove Programs). Saved settings in `%LOCALAPPDATA%\NemBlitzCaller` are preserved by default (an interactive uninstall offers an opt-in prompt defaulting to **No**). In-app self-updates replace `NemBlitzCaller.exe` in place without re-running `Setup.exe`, so Add/Remove Programs `DisplayVersion` stays at the installed `Setup.exe` version until you run a newer `Setup.exe` (the app itself always shows the live running version).
 
+> [!IMPORTANT]
+> **macOS First-Launch (Unsigned App)**
+> These community builds are ad-hoc signed and not Apple-notarized, so macOS Gatekeeper will quarantine the app on first launch.
+> 1. Copy `Nem Blitz Caller.app` to `/Applications`.
+> 2. Run once in Terminal to clear the macOS Gatekeeper quarantine flag:
+>    ```bash
+>    xattr -cr "/Applications/Nem Blitz Caller.app"
+>    ```
+> 3. **Alternative GUI option:** Attempt to open the app once, then go to **System Settings -> Privacy & Security -> Open Anyway**.
+
 > [!NOTE]
-> **First launch on macOS (10 seconds):** These community builds aren't Apple-notarized, so macOS Gatekeeper may warn the first time you open the app.
-> 1. **Right-click** `Nem Blitz Caller.app` → **Open** (or open **System Settings → Privacy & Security → Open Anyway** on macOS Sequoia).
-> 2. If macOS still says the app cannot be verified, run once in Terminal: `xattr -cr "/Applications/Nem Blitz Caller.app"`
->
 > **Windows SmartScreen:** If Windows warns on first run, click **More info** → **Run anyway**.
 
 ### Build from source

@@ -9,7 +9,7 @@
 //!    `bridge::parse()` + `strategy::generate()` with `<= 3` pre-gate messages and
 //!    `<= 255`-byte chat lines.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -165,6 +165,71 @@ fn lua_stealth_and_knock_tables_match_rust_specs() {
     assert_eq!(
         lua_knock, rust_knock,
         "KNOCK_SPECS in NemBlitzBridge.lua diverged from Rust is_knocker(SPECS)"
+    );
+}
+
+/// Parses `[<instance_id>] = "<MAP_CODE>"` entries from Lua's `MAP_BY_ID` table body.
+fn parse_lua_map_instance_ids(body: &str) -> BTreeMap<String, BTreeSet<u32>> {
+    let mut by_code: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
+    let mut seen_ids = BTreeSet::new();
+    let mut rest = body;
+    while let Some(open) = rest.find('[') {
+        rest = &rest[open + 1..];
+        let close = rest.find(']').expect("missing `]` in `MAP_BY_ID` entry");
+        let id_str = rest[..close].trim();
+        let instance_id: u32 = id_str.parse().unwrap_or_else(|e| {
+            panic!("invalid numeric instanceID `{id_str}` in `MAP_BY_ID`: {e}")
+        });
+        assert!(
+            seen_ids.insert(instance_id),
+            "duplicate instanceID {instance_id} in `MAP_BY_ID`"
+        );
+        let after_eq = rest[close + 1..]
+            .trim_start()
+            .strip_prefix('=')
+            .unwrap_or_else(|| panic!("expected `=` after `[{id_str}]` in `MAP_BY_ID`"))
+            .trim_start();
+        let after_quote = after_eq
+            .strip_prefix('"')
+            .unwrap_or_else(|| panic!("expected opening quote for `[{id_str}]` in `MAP_BY_ID`"));
+        let end_quote = after_quote
+            .find('"')
+            .unwrap_or_else(|| panic!("expected closing quote for `[{id_str}]` in `MAP_BY_ID`"));
+        let code = after_quote[..end_quote].to_string();
+        assert!(!code.is_empty(), "empty map code for `[{id_str}]`");
+        by_code.entry(code).or_default().insert(instance_id);
+        rest = &after_quote[end_quote + 1..];
+    }
+    assert!(!seen_ids.is_empty(), "`MAP_BY_ID` parsed zero instanceIDs");
+    by_code
+}
+
+#[test]
+fn lua_map_instance_ids_match_rust_maps() {
+    let lua_src = read_bridge_lua();
+    let lua_map_ids = parse_lua_map_instance_ids(&extract_lua_table_body(&lua_src, "MAP_BY_ID"));
+
+    let mut rust_map_ids: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
+    for map in Map::ALL {
+        let ids: BTreeSet<u32> = map.instance_ids().iter().copied().collect();
+        assert!(
+            !ids.is_empty(),
+            "Map::{map:?} must have at least one instanceID"
+        );
+        assert_eq!(
+            ids.len(),
+            map.instance_ids().len(),
+            "Map::{map:?} has duplicate instanceIDs"
+        );
+        assert!(
+            rust_map_ids.insert(map.code().to_string(), ids).is_none(),
+            "duplicate Map::code() for {map:?}"
+        );
+    }
+
+    assert_eq!(
+        lua_map_ids, rust_map_ids,
+        "MAP_BY_ID in NemBlitzBridge.lua diverged from Rust Map::instance_ids()"
     );
 }
 

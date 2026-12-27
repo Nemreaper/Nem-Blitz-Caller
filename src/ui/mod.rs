@@ -18,9 +18,10 @@ use crate::bridge_installer::BridgeController;
 use crate::chat::Prefix;
 use crate::clipboard::{ClipboardMonitor, ManualRead};
 use crate::comp::Team;
+use crate::plan_store::PlanStore;
 use crate::platform::CMD_KEY_LABEL;
 use crate::prefs::{MATCH_DEFAULT_SIZE, MATCH_MIN_H, MATCH_MIN_W, Prefs, PrefsStore};
-use crate::session::{HoverCollapseEffect, MatchSession, NoticeEffect, SessionEffects};
+use crate::session::{HoverCollapseEffect, MatchSession, NoticeEffect, PlanEffect, SessionEffects};
 use crate::strategy::{Map, Side};
 use crate::theme::{self, ACCENT, BG, BG_SIDE, BORDER, GREEN, TEXT, font_bold};
 use crate::updater::UpdaterController;
@@ -71,6 +72,7 @@ pub struct BlitzApp {
     /// `(message, is_error, created_at)` shown briefly for clipboard errors or partial imports.
     pub(super) status_notice: Option<(String, bool, Instant)>,
     prefs_store: PrefsStore,
+    plan_store: PlanStore,
     pub(super) match_view: bool,
     pub(super) quick_dock_open: bool,
     pub(super) custom_editor_open: bool,
@@ -106,7 +108,11 @@ pub struct BlitzApp {
 }
 
 impl BlitzApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, demo_state: Option<&str>) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        demo_state: Option<&str>,
+        plans_dir: Option<&std::path::Path>,
+    ) -> Self {
         theme::install(&cc.egui_ctx);
         let rgba = include_bytes!("../../assets/icon_64.rgba");
         let img = ColorImage::from_rgba_unmultiplied([64, 64], rgba);
@@ -116,6 +122,7 @@ impl BlitzApp {
 
         let persist_prefs = demo_state.is_none();
         let (prefs, prefs_store) = PrefsStore::open_default(persist_prefs);
+        let plan_store = PlanStore::open_for_launch(persist_prefs, plans_dir);
         if prefs.on_top {
             cc.egui_ctx
                 .send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop));
@@ -186,6 +193,7 @@ impl BlitzApp {
             clipboard,
             status_notice: None,
             prefs_store,
+            plan_store,
             match_view,
             quick_dock_open: true,
             custom_editor_open: false,
@@ -347,6 +355,14 @@ impl BlitzApp {
             NoticeEffect::Info(msg) => self.set_status_notice(msg, false, Instant::now()),
             NoticeEffect::Error(msg) => self.set_status_notice(msg, true, Instant::now()),
         }
+        match eff.plan_effect {
+            PlanEffect::None => {}
+            PlanEffect::Reset => self.plan_store.reset_active_plan(),
+            PlanEffect::SameContextBridgeImport => {
+                self.plan_store
+                    .on_same_context_bridge_import(&self.session, self.match_view);
+            }
+        }
         if eff.prefs_dirty {
             self.save_prefs();
         }
@@ -443,6 +459,9 @@ impl BlitzApp {
             }
         }
         self.match_view = enable;
+        if enable {
+            self.plan_store.on_enter_match_view(&self.session);
+        }
     }
 
     pub(super) fn handle_card_click(
@@ -484,6 +503,8 @@ impl BlitzApp {
         }
         let now = ctx.input(|inp| inp.time);
         let eff = self.session.commit_copy(i, from_keyboard, now);
+        self.plan_store
+            .record_copy(&self.session, i, self.match_view);
         self.apply_session_effects(ctx, eff);
         true
     }
@@ -1066,6 +1087,7 @@ mod tests {
             clipboard,
             status_notice: None,
             prefs_store: PrefsStore::disabled(),
+            plan_store: PlanStore::disabled(),
             match_view: false,
             quick_dock_open: true,
             custom_editor_open: false,
@@ -2395,5 +2417,118 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn temp_ui_plans_dir(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("nbc_ui_plans_{tag}_{}_{nanos}", std::process::id()))
+    }
+
+    fn read_ui_saved_plans(dir: &std::path::Path) -> Vec<crate::plan_store::SavedPlan> {
+        let mut out = Vec::new();
+        if !dir.exists() {
+            return out;
+        }
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if crate::plan_store::parse_plan_filename(&name).is_some() {
+                let raw = std::fs::read_to_string(entry.path()).unwrap();
+                out.push(serde_json::from_str(&raw).unwrap());
+            }
+        }
+        out.sort_by(|a, b| a.plan_id.cmp(&b.plan_id));
+        out
+    }
+
+    #[test]
+    fn plan_store_lifecycle_triggers_and_d1_d3_d7_rotation() {
+        let dir = temp_ui_plans_dir("lifecycle");
+        let clock_ms = Rc::new(std::cell::Cell::new(1_766_793_600_000u64));
+        let clk = Rc::clone(&clock_ms);
+
+        let (ctx, mut app, _) = test_app_with_clip(Map::Eots, Side::Alliance);
+        assert!(
+            !app.plan_store.is_enabled(),
+            "test_app_with_clip must default to a disabled plan store (D8)"
+        );
+        app.plan_store = PlanStore::with_clock(dir.clone(), move || clk.get());
+
+        // 1. Entering Match view starts and persists Plan 1.
+        app.set_match_view(&ctx, true);
+        let plans = read_ui_saved_plans(&dir);
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].match_started_at_utc_ms, Some(1_766_793_600_000));
+        let plan1_id = plans[0].plan_id.clone();
+
+        // 2. Copying a line appends a timestamped call to Plan 1.
+        clock_ms.set(1_766_793_605_000);
+        assert!(app.copy(&ctx, 0, true));
+        let plans = read_ui_saved_plans(&dir);
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].calls.len(), 1);
+        assert_eq!(plans[0].calls[0].at_utc_ms, 1_766_793_605_000);
+
+        // 3. No-op select_map / select_side must NOT rotate active plan handle (D3).
+        let eff_map = app.session.select_map(Map::Eots, app.match_view);
+        app.apply_session_effects(&ctx, eff_map);
+        let eff_side = app.session.select_side(Side::Alliance, app.match_view);
+        app.apply_session_effects(&ctx, eff_side);
+        assert_eq!(app.plan_store.active_plan_id(), Some(plan1_id.as_str()));
+
+        // 4. Same-context bridge import updating enemy specs updates Plan 1 in place.
+        let same_specs_csv = app
+            .session
+            .team()
+            .ids()
+            .iter()
+            .map(|&idx| crate::specs::spec(idx).wow_spec_id.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        clock_ms.set(1_766_793_610_000);
+        assert!(app.try_import_text(&format!("NBC1|EOTS|A|{same_specs_csv}|1|0|261,62")));
+        let plans = read_ui_saved_plans(&dir);
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].enemy_wow_spec_ids, vec![261, 62]);
+
+        // 5. New Match followed by Ctrl+Z splits cleanly to Plan 2 instead of merging (D7).
+        let eff_new = app.session.new_match(app.match_view);
+        app.apply_session_effects(&ctx, eff_new);
+        assert!(!app.match_view);
+        assert!(app.plan_store.active_plan_id().is_none());
+
+        clock_ms.set(1_766_793_620_000);
+        let eff_undo = app.session.undo(app.match_view);
+        app.apply_session_effects(&ctx, eff_undo);
+        assert!(app.match_view);
+        let plan2_id = app.plan_store.active_plan_id().unwrap().to_string();
+        assert_ne!(plan2_id, plan1_id, "New Match -> Ctrl+Z must rotate (D7)");
+
+        clock_ms.set(1_766_793_625_000);
+        assert!(app.copy(&ctx, 0, true));
+        let plans = read_ui_saved_plans(&dir);
+        assert_eq!(plans.len(), 2);
+        assert_eq!(plans[0].calls.len(), 1, "Plan 1 must stay untouched");
+        assert_eq!(plans[1].calls.len(), 1, "Plan 2 receives post-undo call");
+
+        // 6. Successful clear_team rotates active plan handle (D1).
+        app.set_match_view(&ctx, false);
+        let (cleared, eff_clear) = app.session.clear_team(app.match_view);
+        assert!(cleared);
+        app.apply_session_effects(&ctx, eff_clear);
+        assert!(
+            app.plan_store.active_plan_id().is_none(),
+            "successful clear_team must clear active plan handle (D1)"
+        );
+
+        clock_ms.set(1_766_793_630_000);
+        assert!(app.copy(&ctx, 0, true));
+        let plans = read_ui_saved_plans(&dir);
+        assert_eq!(plans.len(), 3, "copy after clear_team must create Plan 3");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

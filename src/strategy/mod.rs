@@ -58,6 +58,21 @@ impl Map {
         }
     }
 
+    /// Official WoW retail `instanceID`s for this map (matches `NemBlitzBridge.lua` `MAP_BY_ID`).
+    pub fn instance_ids(self) -> &'static [u32] {
+        match self {
+            Map::Ab => &[529, 2107],
+            Map::Bfg => &[761],
+            Map::Dhr => &[2656],
+            Map::Dwg => &[1105, 2245],
+            Map::Eots => &[566, 968],
+            Map::Ssm => &[727],
+            Map::Tok => &[998],
+            Map::Tp => &[726],
+            Map::Wsg => &[489, 2106],
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Map::Ab => "Arathi Basin",
@@ -111,6 +126,13 @@ impl Side {
         match self {
             Side::Alliance => alliance,
             Side::Horde => horde,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Side::Alliance => "Alliance",
+            Side::Horde => "Horde",
         }
     }
 }
