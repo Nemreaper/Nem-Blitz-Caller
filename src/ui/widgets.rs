@@ -12,7 +12,7 @@ use crate::session::Line;
 use crate::specs::spec;
 use crate::theme::{
     self, ACCENT, ACCENT_DIM, BG_SIDE, BORDER, BORDER_HI, CARD, CARD_DONE, CARD_HOVER, CARD_RADIUS,
-    FONT_BODY, FONT_CONTROL, FONT_META, FONT_TITLE, GOLD, GREEN, INK, INK2, MUTED, ORANGE,
+    FONT_BODY, FONT_CONTROL, FONT_META, FONT_TITLE, GOLD, GREEN, HORDE, INK, INK2, MUTED, ORANGE,
     ORANGE_BG, ORANGE_TEXT, ROLE_HEALER, ROLE_TANK, ROW_LINE, STATUS_GREEN, SURFACE, SURFACE_HI,
     SURFACE2, TEXT, TEXT_DIM, TEXT_WEAK, WELL, font, font_bold, mix, mono, monob, semi, text_on,
 };
@@ -960,129 +960,63 @@ pub(super) fn bridge_dismiss_button(ui: &mut Ui) -> egui::Response {
     resp
 }
 
-/// Top-bar app-update trigger pill (Setup view only, 6px left of Bridge pill).
-pub(super) fn update_top_pill(ui: &mut Ui, label: &str, drawer_open: bool) -> egui::Response {
+/// Stationary top-bar app-update button (Setup view only, left of Bridge pill).
+/// Triggers direct in-place download/install with no dropdown or GitHub link.
+pub(super) fn update_top_pill(
+    ui: &mut Ui,
+    btn: &crate::updater::TopUpdateButton,
+) -> egui::Response {
+    use crate::updater::TopUpdateTone;
+
+    let text_col = if btn.enabled { TEXT } else { TEXT_DIM };
     let g = ui
         .painter()
-        .layout_no_wrap(label.to_string(), font_bold(FONT_CONTROL), TEXT);
+        .layout_no_wrap(btn.label.clone(), font_bold(FONT_CONTROL), text_col);
     let w = g.size().x + 28.0;
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
-    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    let sense = if btn.enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(w, 28.0), sense);
+    if btn.enabled {
+        resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    }
+    resp = resp.on_hover_text(&btn.tooltip);
+
     let p = ui.painter();
     let r = CornerRadius::same(theme::RADIUS);
-
-    let fill = if resp.hovered() || drawer_open {
-        mix(ACCENT_DIM, ACCENT, 0.25)
-    } else {
-        ACCENT_DIM
+    let (base_fill, hover_fill, border_col, dot_col) = match btn.tone {
+        TopUpdateTone::Accent => (ACCENT_DIM, mix(ACCENT_DIM, ACCENT, 0.25), ACCENT, ACCENT),
+        TopUpdateTone::Ready => (
+            mix(GREEN, BG_SIDE, 0.78),
+            mix(GREEN, BG_SIDE, 0.65),
+            GREEN,
+            GREEN,
+        ),
+        TopUpdateTone::Busy => (BG_SIDE, BG_SIDE, BORDER, TEXT_WEAK),
+        TopUpdateTone::Error => (mix(CARD, HORDE, 0.28), mix(CARD, HORDE, 0.42), HORDE, HORDE),
     };
-    let stroke = if resp.has_focus() {
+    let fill = if btn.enabled && resp.hovered() {
+        hover_fill
+    } else {
+        base_fill
+    };
+    let stroke = if btn.enabled && resp.has_focus() {
         Stroke::new(1.5, Color32::WHITE)
     } else {
-        Stroke::new(1.0, ACCENT)
+        Stroke::new(1.0, border_col)
     };
     p.rect_filled(rect, r, fill);
     p.rect_stroke(rect, r, stroke, StrokeKind::Inside);
 
     let dot_center = egui::pos2(rect.left() + 10.0, rect.center().y);
-    p.circle_filled(dot_center, 2.5, ACCENT);
+    p.circle_filled(dot_center, 2.5, dot_col);
     p.galley(
         egui::pos2(dot_center.x + 7.0, rect.center().y - g.size().y * 0.5),
         g,
-        TEXT,
+        text_col,
     );
-    resp
-}
-
-pub(super) fn version_transition_chip(ui: &mut Ui, from_ver: &str, to_ver: &str) {
-    let mut job = LayoutJob::default();
-    let mono_font = mono(FONT_META);
-    job.append(
-        &format!("v{from_ver} -> "),
-        0.0,
-        egui::TextFormat::simple(mono_font.clone(), TEXT_WEAK),
-    );
-    job.append(
-        &format!("v{to_ver}"),
-        0.0,
-        egui::TextFormat::simple(mono_font, ACCENT),
-    );
-    let galley = ui.painter().layout_job(job);
-    let (rect, _) = ui.allocate_exact_size(vec2(galley.size().x + 12.0, 22.0), Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(4), BG_SIDE);
-    p.rect_stroke(
-        rect,
-        CornerRadius::same(4),
-        Stroke::new(1.0, BORDER),
-        StrokeKind::Inside,
-    );
-    p.galley(rect.center() - galley.size() * 0.5, galley, TEXT);
-}
-
-pub(super) fn update_primary_button(ui: &mut Ui, text: &str) -> egui::Response {
-    let fg = text_on(ACCENT);
-    let g = ui
-        .painter()
-        .layout_no_wrap(text.to_string(), font_bold(FONT_CONTROL), fg);
-    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 20.0, 28.0), Sense::click());
-    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-    let p = ui.painter();
-    let r = CornerRadius::same(theme::RADIUS);
-    let fill = if resp.hovered() {
-        mix(ACCENT, Color32::WHITE, 0.12)
-    } else {
-        ACCENT
-    };
-    p.rect_filled(rect, r, fill);
-    if resp.has_focus() {
-        p.rect_stroke(
-            rect,
-            r,
-            Stroke::new(1.5, Color32::WHITE),
-            StrokeKind::Inside,
-        );
-    }
-    p.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        text,
-        font_bold(FONT_CONTROL),
-        fg,
-    );
-    resp
-}
-
-pub(super) fn update_link_button(ui: &mut Ui, text: &str) -> egui::Response {
-    let g = ui
-        .painter()
-        .layout_no_wrap(text.to_string(), font(12.0), ACCENT);
-    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 4.0, 22.0), Sense::click());
-    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-    let p = ui.painter();
-    let col = if resp.hovered() {
-        mix(ACCENT, Color32::WHITE, 0.18)
-    } else {
-        ACCENT
-    };
-    let text_pos = egui::pos2(rect.left() + 2.0, rect.center().y - g.size().y * 0.5);
-    p.text(
-        egui::pos2(text_pos.x, rect.center().y),
-        Align2::LEFT_CENTER,
-        text,
-        font(12.0),
-        col,
-    );
-    if resp.hovered() {
-        let y = rect.center().y + g.size().y * 0.5 + 1.0;
-        p.line_segment(
-            [
-                egui::pos2(rect.left() + 2.0, y),
-                egui::pos2(rect.right() - 2.0, y),
-            ],
-            Stroke::new(1.0, col),
-        );
-    }
     resp
 }
 
@@ -1457,11 +1391,22 @@ mod tests {
                 let _ = bridge_secondary_button(ui, "Reinstall");
                 let _ = bridge_disabled_button(ui, "Newer installed");
                 let _ = bridge_dismiss_button(ui);
-                let _ = update_top_pill(ui, "Update v1.0", false);
-                let _ = update_top_pill(ui, "Update v1.0", true);
-                version_transition_chip(ui, "0.9.1", "1.0.0");
-                let _ = update_primary_button(ui, "Download on GitHub");
-                let _ = update_link_button(ui, "Release notes");
+                for (label, enabled, tone) in [
+                    ("Update v1.0", true, crate::updater::TopUpdateTone::Accent),
+                    ("Updating 50%", false, crate::updater::TopUpdateTone::Busy),
+                    ("Install v1.0", true, crate::updater::TopUpdateTone::Ready),
+                    ("Retry update", true, crate::updater::TopUpdateTone::Error),
+                ] {
+                    let _ = update_top_pill(
+                        ui,
+                        &crate::updater::TopUpdateButton {
+                            label: label.to_string(),
+                            tooltip: "Update tooltip".to_string(),
+                            enabled,
+                            tone,
+                        },
+                    );
+                }
                 let _ = enemy_threat_badge(ui, "Mobile FC", true);
                 let _ = enemy_threat_badge(ui, "2/8 enemy", false);
                 let _ = enemy_counter_chip(ui, "Stealth", 0, false);

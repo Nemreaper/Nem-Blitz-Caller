@@ -2,6 +2,12 @@
 
 All notable changes to **Nem: Blitz Caller** are documented in this file.
 
+## [1.1.3] - 2026-12-30
+
+### In-App Self-Updater & Windows Shell
+- **Stationary 1-Click In-Place Updater:** Replaced the update dropdown and GitHub download links with a single stationary top-bar Update/Install button that paints a visible `Installing...` state and updates cleanly in place without popups.
+- **Automatic Windows Icon-Cache Refresh:** Fires Win32 `SHChangeNotify` immediately after an in-place Windows `.exe` swap so Desktop, Start Menu, and Taskbar shortcut icons refresh automatically.
+
 ## [1.1.2] - 2026-12-30
 
 ### UI Polish & Contrast

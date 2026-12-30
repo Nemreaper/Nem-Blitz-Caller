@@ -119,6 +119,12 @@ pub struct BlitzApp {
     brand_tex: TextureHandle,
     pub(super) bridge: BridgeController,
     pub(super) updater: UpdaterController,
+    /// Verified update waiting for 1 painted `"Installing..."` frame before synchronous swap.
+    pending_staged_install: Option<(
+        crate::updater::ReleaseInfo,
+        crate::self_update::StagedUpdate,
+        bool,
+    )>,
 }
 
 impl BlitzApp {
@@ -232,6 +238,7 @@ impl BlitzApp {
             brand_tex,
             bridge,
             updater,
+            pending_staged_install: None,
         }
     }
 
@@ -254,20 +261,67 @@ impl BlitzApp {
         self.prefs_store.save(&prefs);
     }
 
-    /// Executes **Close & Install Now** synchronously on the UI thread in locked order (SU-F3):
-    /// Setup-view guard + `install_in_progress` latch -> flush pending match-size prefs ->
-    /// re-hash + swap + spawn -> `ViewportCommand::Close` (clearing latch on any failure).
-    pub(super) fn execute_staged_update(&mut self, ctx: &egui::Context) -> bool {
+    /// Latches `Installing` and defers the synchronous binary swap until `"Installing..."`
+    /// has visibly painted for one frame.
+    pub(super) fn queue_staged_update(&mut self, ctx: &egui::Context) -> bool {
+        if self.match_view
+            || self.updater.install_in_progress()
+            || self.pending_staged_install.is_some()
+        {
+            return false;
+        }
+        let Some((info, staged)) = self.updater.begin_install() else {
+            return false;
+        };
+        self.pending_staged_install = Some((info, staged, false));
+        ctx.request_repaint();
+        true
+    }
+
+    pub(super) fn take_painted_staged_install(
+        &mut self,
+    ) -> Option<(
+        crate::updater::ReleaseInfo,
+        crate::self_update::StagedUpdate,
+    )> {
+        if self
+            .pending_staged_install
+            .as_ref()
+            .is_some_and(|(_, _, painted)| *painted)
+        {
+            self.pending_staged_install
+                .take()
+                .map(|(info, staged, _)| (info, staged))
+        } else {
+            None
+        }
+    }
+
+    /// Executes a queued staged update synchronously after its `"Installing..."` frame painted.
+    pub(super) fn finish_queued_staged_update(
+        &mut self,
+        ctx: &egui::Context,
+        info: crate::updater::ReleaseInfo,
+        staged: crate::self_update::StagedUpdate,
+    ) -> bool {
         let Some(data_dir) = crate::platform::app_data_dir() else {
+            self.updater.finish_install_error(
+                info,
+                crate::self_update::SelfUpdateError::SwapFailed(
+                    "Could not resolve application data folder.".to_string(),
+                ),
+            );
             return false;
         };
         let config = crate::updater::blitz_self_update_config(data_dir);
         let cwd = std::env::current_dir().ok();
         let files = crate::self_update::RealFileOps;
         let extractor = crate::self_update::RealExtractor;
-        let launcher = crate::self_update::RealLauncher;
-        self.execute_staged_update_with(
+        let launcher = crate::updater::DesktopLauncher;
+        self.finish_queued_staged_update_with(
             ctx,
+            info,
+            staged,
             &config,
             crate::self_update::TargetPlatform::current(),
             std::process::id(),
@@ -279,6 +333,39 @@ impl BlitzApp {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn finish_queued_staged_update_with(
+        &mut self,
+        ctx: &egui::Context,
+        info: crate::updater::ReleaseInfo,
+        staged: crate::self_update::StagedUpdate,
+        config: &crate::self_update::SelfUpdateConfig,
+        platform: crate::self_update::TargetPlatform,
+        pid: u32,
+        cwd: Option<&std::path::Path>,
+        retry: crate::self_update::RetryPolicy,
+        files: &dyn crate::self_update::FileOps,
+        extractor: &dyn crate::self_update::Extractor,
+        launcher: &dyn crate::self_update::Launcher,
+    ) -> bool {
+        let prefs = self.current_prefs();
+        self.prefs_store.flush_pending_match_size_save_now(&prefs);
+
+        match crate::self_update::apply_staged_update_with(
+            config, platform, &staged, pid, cwd, retry, files, extractor, launcher,
+        ) {
+            Ok(()) => {
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+                true
+            }
+            Err(err) => {
+                self.updater.finish_install_error(info, err);
+                false
+            }
+        }
+    }
+
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn execute_staged_update_with(
         &mut self,
@@ -298,22 +385,9 @@ impl BlitzApp {
         let Some((info, staged)) = self.updater.begin_install() else {
             return false;
         };
-
-        let prefs = self.current_prefs();
-        self.prefs_store.flush_pending_match_size_save_now(&prefs);
-
-        match crate::self_update::apply_staged_update_with(
-            config, platform, &staged, pid, cwd, retry, files, extractor, launcher,
-        ) {
-            Ok(()) => {
-                ctx.send_viewport_cmd(ViewportCommand::Close);
-                true
-            }
-            Err(err) => {
-                self.updater.finish_install_error(info, err);
-                false
-            }
-        }
+        self.finish_queued_staged_update_with(
+            ctx, info, staged, config, platform, pid, cwd, retry, files, extractor, launcher,
+        )
     }
 
     fn set_status_notice(&mut self, msg: String, is_error: bool, now: Instant) {
@@ -445,7 +519,7 @@ impl BlitzApp {
     }
 
     fn set_match_view(&mut self, ctx: &egui::Context, enable: bool) {
-        if self.match_view == enable {
+        if self.match_view == enable || (enable && self.updater.install_in_progress()) {
             return;
         }
         let maximized = ctx.input(|i| i.viewport().maximized).unwrap_or(false);
@@ -528,8 +602,8 @@ impl BlitzApp {
     fn top_bar(&mut self, ui: &mut Ui) {
         let avail_w = ui.available_width();
         let compact = self.match_view && avail_w < 960.0;
-        let update_pill = (!self.match_view)
-            .then(|| self.updater.top_pill_label())
+        let update_btn = (!self.match_view)
+            .then(|| self.updater.top_button())
             .flatten();
         let tight_setup = !self.match_view && avail_w < 1060.0;
         let mut brand_right = 0.0f32;
@@ -821,13 +895,25 @@ impl BlitzApp {
                             self.bridge.toggle_drawer();
                         }
 
-                        if let Some(pill_label) = update_pill {
-                            let upd_resp =
-                                update_top_pill(ui, &pill_label, self.updater.drawer_open());
+                        if let Some(btn) = update_btn {
+                            let upd_resp = update_top_pill(ui, &btn);
                             leftmost_pill = leftmost_pill.min(upd_resp.rect.left());
-                            if upd_resp.clicked() {
+                            if let Some((_, _, painted)) = &mut self.pending_staged_install
+                                && !*painted
+                            {
+                                *painted = true;
+                                ui.ctx().request_repaint();
+                            }
+                            if btn.enabled && upd_resp.clicked() {
                                 clear_focus(ui, upd_resp.id);
-                                self.updater.toggle_drawer();
+                                let ctx = ui.ctx().clone();
+                                let wake_ctx = ctx.clone();
+                                if self
+                                    .updater
+                                    .trigger_top_action(move || wake_ctx.request_repaint())
+                                {
+                                    let _ = self.queue_staged_update(&ctx);
+                                }
                             }
                         }
                     }
@@ -847,8 +933,20 @@ impl BlitzApp {
         self.metrics.reset_frame();
         self.had_focus_at_frame_start = ui.ctx().memory(|m| m.focused().is_some());
 
+        // Run any queued staged update now that its `"Installing..."` frame has painted.
+        if let Some((info, staged)) = self.take_painted_staged_install() {
+            let ctx = ui.ctx().clone();
+            let _ = self.finish_queued_staged_update(&ctx, info, staged);
+        }
+
         // Poll background update-check and WoW folder cold-start detection events.
         self.updater.poll();
+        if self.match_view {
+            self.updater.clear_auto_install_ready();
+        } else if self.updater.take_auto_install_ready() {
+            let ctx = ui.ctx().clone();
+            let _ = self.queue_staged_update(&ctx);
+        }
         self.bridge.poll();
         if self.updater.is_busy() || self.bridge.is_detecting() {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
@@ -1004,25 +1102,7 @@ impl BlitzApp {
             Stroke::new(1.0, BORDER),
         );
 
-        let mut update_drawer_rect = None;
-        if !self.match_view && self.updater.drawer_open() {
-            let upd_resp = egui::Panel::top("update_drawer")
-                .frame(
-                    Frame::new()
-                        .fill(RAIL)
-                        .inner_margin(Margin::symmetric(14, 6)),
-                )
-                .show(ui, |ui| self.update_drawer(ui));
-            let ur = upd_resp.response.rect;
-            update_drawer_rect = Some(ur);
-            ui.painter().line_segment(
-                [
-                    egui::pos2(ur.left(), ur.bottom() - 0.5),
-                    egui::pos2(ur.right(), ur.bottom() - 0.5),
-                ],
-                Stroke::new(1.0, BORDER),
-            );
-        }
+        let update_drawer_rect = None;
 
         let mut bridge_drawer_rect = None;
         if !self.match_view && self.bridge.drawer_open() {
@@ -1226,6 +1306,7 @@ mod tests {
             brand_tex,
             bridge: BridgeController::disabled(),
             updater: UpdaterController::new(),
+            pending_staged_install: None,
         };
         (ctx, app, clip_state)
     }
@@ -1527,7 +1608,7 @@ mod tests {
     }
 
     #[test]
-    fn updater_drawer_layout_is_compact_across_all_states_at_960x620() {
+    fn stationary_update_button_renders_in_top_bar_without_drawer_across_all_states_at_960x620() {
         let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
         theme::install(&ctx);
         let info = sample_release_info();
@@ -1540,37 +1621,8 @@ mod tests {
             companions_to_swap: Vec::new(),
         };
 
-        for (cap_name, cap) in [
-            (
-                "Supported",
-                crate::self_update::InstallCapability::Supported,
-            ),
-            (
-                "ReadOnly",
-                crate::self_update::InstallCapability::ReadOnly(
-                    "Install folder is read-only. Download on GitHub.".to_string(),
-                ),
-            ),
-            (
-                "Unsupported",
-                crate::self_update::InstallCapability::Unsupported(
-                    "In-app updates are not available on this platform.".to_string(),
-                ),
-            ),
-        ] {
-            app.updater.set_test_capability(cap);
-            app.updater
-                .set_test_state(UpdaterState::Available(info.clone()), true);
-            let (upd_rect, bridge_rect, content_rect) =
-                run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
-            assert!(bridge_rect.is_none());
-            let ur = upd_rect
-                .unwrap_or_else(|| panic!("updater drawer should render in Available/{cap_name}"));
-            assert!(ur.height() > 24.0 && ur.height() < 150.0);
-            assert!(content_rect.height() > 300.0);
-        }
-
         let states: Vec<(&str, UpdaterState)> = vec![
+            ("Available", UpdaterState::Available(info.clone())),
             (
                 "Downloading-known",
                 UpdaterState::Downloading {
@@ -1607,7 +1659,6 @@ mod tests {
                 "Error",
                 UpdaterState::Error {
                     message: updater::MSG_CHECK_FAILED.to_string(),
-                    release_url: updater::GITHUB_RELEASES_URL.to_string(),
                     retry: updater::ErrorRetry::Check,
                 },
             ),
@@ -1621,31 +1672,32 @@ mod tests {
                         additional_failures: Vec::new(),
                     }
                     .user_message(),
-                    release_url: info.release_url,
                     retry: updater::ErrorRetry::None,
                 },
             ),
         ];
 
         for (name, st) in states {
-            app.updater.set_test_state(st, true);
+            app.updater.set_test_state(st);
             let (upd_rect, bridge_rect, content_rect) =
                 run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
-            assert!(bridge_rect.is_none());
-            let ur = upd_rect.unwrap_or_else(|| panic!("updater drawer should render in {name}"));
             assert!(
-                ur.height() > 24.0 && ur.height() < 150.0,
-                "drawer height out of bounds in {name}: {}",
-                ur.height()
+                upd_rect.is_none(),
+                "no update dropdown/drawer should render in {name}"
             );
+            assert!(bridge_rect.is_none());
             assert!(content_rect.height() > 300.0);
+            let gap = app
+                .metrics
+                .top_bar_gap
+                .unwrap_or_else(|| panic!("top bar should record gap in {name}"));
+            assert!(
+                gap >= 8.0,
+                "stationary update button collided in top bar at 960px in {name} (gap={gap:.1}px)"
+            );
         }
-    }
 
-    #[test]
-    fn both_drawers_open_simultaneously_stay_compact_at_960x620() {
-        let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
-        theme::install(&ctx);
+        // Verify Bridge drawer + stationary update button coexist cleanly at 960x620.
         app.bridge.set_test_state(
             BridgeStatus::Installed {
                 version: "1.0.0".to_string(),
@@ -1655,19 +1707,91 @@ mod tests {
             None,
         );
         app.updater
-            .set_test_state(UpdaterState::Available(sample_release_info()), true);
-
+            .set_test_state(UpdaterState::Available(sample_release_info()));
         let (upd_rect, bridge_rect, content_rect) = run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
-        let ur = upd_rect.expect("updater drawer should render");
+        assert!(upd_rect.is_none());
         let br = bridge_rect.expect("bridge drawer should render");
-        assert!(ur.height() > 24.0 && ur.height() < 150.0);
         assert!(br.height() > 24.0 && br.height() < 150.0);
         assert!(content_rect.height() > 300.0);
-        assert!(ur.bottom() <= br.top() + 1.0, "drawers overlap vertically");
         assert!(
             br.bottom() <= content_rect.top() + 1.0,
             "bridge drawer overlaps content"
         );
+
+        // Extreme SemVer tag must stay compact and never cause top-bar overlap at 960x620.
+        app.bridge
+            .set_test_state(BridgeStatus::NotInstalled, None, false, None);
+        app.updater
+            .set_test_state(UpdaterState::Available(updater::ReleaseInfo {
+                version: format!("{}.{}.{}", u64::MAX, u64::MAX, u64::MAX),
+                summary: None,
+                release_url: "https://github.com/Nemreaper/Nem-Blitz-Caller/releases/latest"
+                    .to_string(),
+                assets: Vec::new(),
+            }));
+        let _ = run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
+        let extreme_gap = app
+            .metrics
+            .top_bar_gap
+            .expect("top bar gap for extreme tag");
+        assert!(
+            extreme_gap >= 8.0,
+            "extreme SemVer tag overflowed top bar at 960px (gap={extreme_gap:.1}px)"
+        );
+    }
+
+    #[test]
+    fn deferred_install_paints_installing_frame_before_executing_swap() {
+        let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        theme::install(&ctx);
+        let info = sample_release_info();
+        let staged = crate::self_update::StagedUpdate {
+            version: info.version.clone(),
+            sha256_hex: "a".repeat(64),
+            zip_path: PathBuf::from("staged.zip"),
+            staging_dir: PathBuf::from("staging"),
+            install_target: PathBuf::from("NemBlitzCaller.exe"),
+            companions_to_swap: Vec::new(),
+        };
+        app.updater.set_test_state(UpdaterState::ReadyToInstall {
+            info: info.clone(),
+            staged: staged.clone(),
+        });
+
+        assert!(app.queue_staged_update(&ctx));
+        assert!(app.updater.install_in_progress());
+        assert!(matches!(
+            app.updater.state(),
+            UpdaterState::Installing { .. }
+        ));
+        assert_eq!(
+            app.updater.top_button().map(|b| (b.label, b.enabled)),
+            Some(("Installing...".to_string(), false))
+        );
+        // Before any frame paints "Installing...", swap must NOT be ready to execute yet.
+        assert!(app.take_painted_staged_install().is_none());
+
+        // Painting one frame renders "Installing..." and flips the painted flag without swapping yet.
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, SETUP_MIN_SIZE)),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            let _ = app.render_frame(ui);
+        });
+        out.textures_delta.clear();
+        assert!(matches!(
+            app.updater.state(),
+            UpdaterState::Installing { .. }
+        ));
+
+        // On the next frame boundary, the painted staged update is ready for synchronous execution.
+        let (queued_info, queued_staged) = app
+            .take_painted_staged_install()
+            .expect("staged install should be ready after Installing... painted");
+        assert_eq!(queued_info, info);
+        assert_eq!(queued_staged, staged);
+        assert!(app.take_painted_staged_install().is_none());
     }
 
     #[test]
@@ -1819,7 +1943,7 @@ mod tests {
         app.bridge
             .set_test_state(BridgeStatus::NotInstalled, None, false, None);
         app.updater
-            .set_test_state(UpdaterState::Available(sample_release_info()), false);
+            .set_test_state(UpdaterState::Available(sample_release_info()));
 
         let _ = run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
         let gap = app
@@ -2040,11 +2164,11 @@ mod tests {
                     None,
                 );
                 app.updater
-                    .set_test_state(UpdaterState::Available(sample_release_info()), true);
+                    .set_test_state(UpdaterState::Available(sample_release_info()));
             } else {
                 app.bridge
                     .set_test_state(BridgeStatus::NotInstalled, None, false, None);
-                app.updater.set_test_state(UpdaterState::Idle, false);
+                app.updater.set_test_state(UpdaterState::Idle);
             }
 
             let (_upd, _br, content_rect) = run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
@@ -2391,7 +2515,7 @@ mod tests {
         ] {
             app.bridge
                 .set_test_state(BridgeStatus::NotInstalled, notice, true, None);
-            app.updater.set_test_state(upd_state, true);
+            app.updater.set_test_state(upd_state);
             let (_upd_rect, bridge_rect, content_rect) =
                 run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
             assert!(bridge_rect.is_some());
@@ -2554,13 +2678,10 @@ mod tests {
 
         let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
         theme::install(&ctx);
-        app.updater.set_test_state(
-            UpdaterState::ReadyToInstall {
-                info: info.clone(),
-                staged: staged.clone(),
-            },
-            true,
-        );
+        app.updater.set_test_state(UpdaterState::ReadyToInstall {
+            info: info.clone(),
+            staged: staged.clone(),
+        });
 
         // 1. Setup-only guard: in Match view, drawer never renders and install is blocked.
         app.match_view = true;
@@ -2656,7 +2777,7 @@ mod tests {
 
         // 3. Setup view success path swaps binary and emits ViewportCommand::Close.
         app.updater
-            .set_test_state(UpdaterState::ReadyToInstall { info, staged }, true);
+            .set_test_state(UpdaterState::ReadyToInstall { info, staged });
         let ok_launcher = OrderCheckingLauncher {
             prefs_path: prefs_path.clone(),
             prefs_flushed_before_spawn: Mutex::new(false),

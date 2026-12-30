@@ -1,18 +1,17 @@
 //! Pure-Rust HTTPS GitHub Release update checker for Nem: Blitz Caller (Windows + macOS).
 //!
-//! Security model (Notify + Open GitHub Release):
+//! Security model (In-place self-update):
 //! - Non-blocking startup or manual HTTPS check against GitHub Releases (`rustls` + `ring`,
 //!   WebPKI roots, zero OpenSSL/AWS-LC).
 //! - Manual hop-by-hop redirect validation against a strict host allowlist (`api.github.com`,
 //!   `github.com`; HTTPS only, max 5 hops, no userinfo, no IP literals, no non-default ports).
 //! - Strict 3-component ASCII SemVer comparison ignoring drafts and prereleases, with a 64 KiB
 //!   metadata response cap.
-//! - Strict GitHub release URL validation before opening the user's default browser.
 
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
@@ -30,6 +29,7 @@ pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const GITHUB_LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/Nemreaper/Nem-Blitz-Caller/releases/latest";
 pub const GITHUB_RELEASES_PREFIX: &str = "https://github.com/Nemreaper/Nem-Blitz-Caller/releases/";
+#[cfg(test)]
 pub const GITHUB_RELEASES_URL: &str =
     "https://github.com/Nemreaper/Nem-Blitz-Caller/releases/latest";
 
@@ -42,7 +42,7 @@ pub const SOCKET_READ_TIMEOUT: Duration = Duration::from_secs(2);
 pub const METADATA_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub const MSG_CHECK_FAILED: &str =
-    "Couldn't check for updates. Check your connection and try again, or open GitHub Releases.";
+    "Couldn't check for updates. Check your connection and try again.";
 
 // ------------------------------------------------------------------ SemVer
 
@@ -153,6 +153,7 @@ fn parse_ascii_u64(part: &str) -> Option<u64> {
 pub struct ReleaseInfo {
     pub version: String,
     pub summary: Option<String>,
+    #[allow(dead_code)]
     pub release_url: String,
     pub assets: Vec<ReleaseAsset>,
 }
@@ -529,63 +530,70 @@ fn fetch_and_evaluate<T: HttpTransport>(
     evaluate_release_json_for_build(&body, current)
 }
 
-// ------------------------------------------------------------ Browser launch
+// ------------------------------------------- Windows icon-cache & launcher
 
-/// Opens a validated Nem-Blitz-Caller GitHub Releases URL in the user's default browser.
-pub fn open_url_in_browser(raw_url: &str) {
-    let Ok(url) = validate_release_url(raw_url) else {
-        return;
-    };
-    let s = url.as_str();
+/// Win32 `SHChangeNotify` event: file/executable association or icon resource changed.
+#[cfg(windows)]
+pub const SHCNE_ASSOCCHANGED: i32 = 0x0800_0000;
+/// Win32 `SHChangeNotify` flag: `dwItem1`/`dwItem2` are item-ID lists (null for global refresh).
+#[cfg(windows)]
+pub const SHCNF_IDLIST: u32 = 0x0000;
+
+/// Best-effort Windows Explorer icon-cache refresh so taskbar/desktop shortcuts pick up updated
+/// PE icon resources after an in-place `.exe` swap. Non-fatal; no-op on non-Windows.
+pub fn notify_windows_icon_cache_refresh() {
     #[cfg(windows)]
     {
-        use std::ffi::OsStr;
-        use std::os::windows::ffi::OsStrExt;
-        use std::ptr;
-
-        const SW_SHOWNORMAL: i32 = 1;
-
-        // SAFETY: Declares Win32 `ShellExecuteW` from `shell32.dll` using the Windows `system` ABI
-        // (`HWND`, `PCWSTR`, `PCWSTR`, `PCWSTR`, `PCWSTR`, `INT` -> `HINSTANCE`) matching ShellAPI.h.
+        // SAFETY: Declares Win32 `SHChangeNotify` from `shell32.dll` using the Windows `system`
+        // ABI (`LONG`, `UINT`, `LPCVOID`, `LPCVOID` -> `void`) matching ShlObj_core.h.
         #[link(name = "shell32")]
         unsafe extern "system" {
-            fn ShellExecuteW(
-                hwnd: *mut core::ffi::c_void,
-                operation: *const u16,
-                file: *const u16,
-                parameters: *const u16,
-                directory: *const u16,
-                show_cmd: i32,
-            ) -> isize;
+            fn SHChangeNotify(
+                w_event_id: i32,
+                u_flags: u32,
+                dw_item1: *const std::ffi::c_void,
+                dw_item2: *const std::ffi::c_void,
+            );
         }
-
-        let op: Vec<u16> = OsStr::new("open")
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let target: Vec<u16> = OsStr::new(s)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        // SAFETY: `op` and `target` are NUL-terminated UTF-16 strings that outlive the FFI call.
+        // SAFETY: `SHChangeNotify` with `SHCNE_ASSOCCHANGED` and `SHCNF_IDLIST` accepts null
+        // item pointers per Microsoft Docs and performs a thread-safe, non-fatal shell
+        // notification without borrowing any Rust memory.
         unsafe {
-            let _ = ShellExecuteW(
-                ptr::null_mut(),
-                op.as_ptr(),
-                target.as_ptr(),
-                ptr::null(),
-                ptr::null(),
-                SW_SHOWNORMAL,
+            SHChangeNotify(
+                SHCNE_ASSOCCHANGED,
+                SHCNF_IDLIST,
+                std::ptr::null(),
+                std::ptr::null(),
             );
         }
     }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(s).spawn();
+}
+
+/// Production `Launcher` wrapping `self_update::RealLauncher` with the Windows `SHChangeNotify`
+/// icon-cache refresh hook (kept outside `self_update.rs` to preserve its
+/// `#![forbid(unsafe_code)]` 4-way parity invariant).
+pub struct DesktopLauncher;
+
+impl crate::self_update::Launcher for DesktopLauncher {
+    fn spawn_windows(
+        &self,
+        exe_path: &Path,
+        args: &[String],
+        cwd: Option<&Path>,
+    ) -> Result<(), SelfUpdateError> {
+        crate::self_update::RealLauncher.spawn_windows(exe_path, args, cwd)
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(s).spawn();
+
+    fn open_macos_bundle(
+        &self,
+        full_bundle_path: &Path,
+        args: &[String],
+    ) -> Result<(), SelfUpdateError> {
+        crate::self_update::RealLauncher.open_macos_bundle(full_bundle_path, args)
+    }
+
+    fn notify_shell_icon_cache_refresh(&self) {
+        notify_windows_icon_cache_refresh();
     }
 }
 
@@ -637,42 +645,49 @@ pub enum UpdaterState {
     },
     Error {
         message: String,
-        release_url: String,
         retry: ErrorRetry,
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TopUpdateTone {
+    Accent,
+    Busy,
+    Ready,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TopUpdateButton {
+    pub label: String,
+    pub tooltip: String,
+    pub enabled: bool,
+    pub tone: TopUpdateTone,
+}
+
 pub struct UpdaterController {
     state: UpdaterState,
-    drawer_open: bool,
-    snoozed_version: Option<String>,
     capability: Option<InstallCapability>,
     install_in_progress: bool,
+    auto_install_on_ready: bool,
     rx: Option<Receiver<WorkerEvent>>,
     download_rx: Option<Receiver<DownloadWorkerEvent>>,
-    download_cancel: Option<Arc<AtomicBool>>,
 }
 
 impl UpdaterController {
     pub fn new() -> Self {
         Self {
             state: UpdaterState::Idle,
-            drawer_open: false,
-            snoozed_version: None,
             capability: None,
             install_in_progress: false,
+            auto_install_on_ready: false,
             rx: None,
             download_rx: None,
-            download_cancel: None,
         }
     }
 
     pub fn state(&self) -> &UpdaterState {
         &self.state
-    }
-
-    pub fn drawer_open(&self) -> bool {
-        self.drawer_open
     }
 
     pub fn install_in_progress(&self) -> bool {
@@ -699,68 +714,165 @@ impl UpdaterController {
         cap
     }
 
-    /// Label for the Setup-view top-bar pill.
-    /// Hidden when up-to-date, offline, idle, or snoozed for this session.
-    pub fn top_pill_label(&self) -> Option<String> {
+    /// Stationary top-bar Update/Install button descriptor (Setup view only).
+    /// Hidden when idle, checking, or up to date.
+    pub fn top_button(&self) -> Option<TopUpdateButton> {
         match &self.state {
+            UpdaterState::Idle | UpdaterState::Checking { .. } | UpdaterState::UpToDate { .. } => {
+                None
+            }
             UpdaterState::Available(info) => {
-                if self.snoozed_version.as_deref() == Some(info.version.as_str()) {
-                    None
+                let label = if info.version.len() <= 14 {
+                    format!("Update v{}", info.version)
                 } else {
-                    Some(format!("Update v{}", info.version))
+                    "Update".to_string()
+                };
+                let tooltip = match &info.summary {
+                    Some(summary) => format!(
+                        "Download and install v{} in place.\n{summary}",
+                        info.version
+                    ),
+                    None => format!("Download and install v{} in place.", info.version),
+                };
+                Some(TopUpdateButton {
+                    label,
+                    tooltip,
+                    enabled: true,
+                    tone: TopUpdateTone::Accent,
+                })
+            }
+            UpdaterState::Downloading { info, progress } => {
+                let label = match progress.fraction() {
+                    Some(frac) => format!("Updating {}%", (frac * 100.0).round() as u32),
+                    None => "Updating...".to_string(),
+                };
+                Some(TopUpdateButton {
+                    label,
+                    tooltip: format!(
+                        "Downloading v{} ({})",
+                        info.version,
+                        progress.format_label()
+                    ),
+                    enabled: false,
+                    tone: TopUpdateTone::Busy,
+                })
+            }
+            UpdaterState::Verifying { info } => Some(TopUpdateButton {
+                label: "Verifying...".to_string(),
+                tooltip: format!("Verifying v{} SHA-256 checksum...", info.version),
+                enabled: false,
+                tone: TopUpdateTone::Busy,
+            }),
+            UpdaterState::ReadyToInstall { info, .. } => {
+                let label = if info.version.len() <= 14 {
+                    format!("Install v{}", info.version)
+                } else {
+                    "Install".to_string()
+                };
+                Some(TopUpdateButton {
+                    label,
+                    tooltip: format!("Install v{} and restart Nem: Blitz Caller.", info.version),
+                    enabled: true,
+                    tone: TopUpdateTone::Ready,
+                })
+            }
+            UpdaterState::Installing { info } => Some(TopUpdateButton {
+                label: "Installing...".to_string(),
+                tooltip: format!("Installing v{} and restarting...", info.version),
+                enabled: false,
+                tone: TopUpdateTone::Busy,
+            }),
+            UpdaterState::Error { message, retry } => {
+                if *retry != ErrorRetry::None {
+                    Some(TopUpdateButton {
+                        label: "Retry update".to_string(),
+                        tooltip: format!("{message}\nClick to retry."),
+                        enabled: true,
+                        tone: TopUpdateTone::Error,
+                    })
+                } else {
+                    Some(TopUpdateButton {
+                        label: "Update error".to_string(),
+                        tooltip: message.clone(),
+                        enabled: false,
+                        tone: TopUpdateTone::Error,
+                    })
                 }
             }
-            UpdaterState::Downloading { info, .. }
-            | UpdaterState::Verifying { info }
-            | UpdaterState::ReadyToInstall { info, .. }
-            | UpdaterState::Installing { info } => Some(format!("Update v{}", info.version)),
-            _ => None,
         }
     }
 
-    pub fn toggle_drawer(&mut self) {
-        self.drawer_open = !self.drawer_open;
+    /// Handles a click on the stationary top-bar update button.
+    /// Returns `true` when a verified update is already staged and ready for immediate install.
+    pub fn trigger_top_action<W>(&mut self, on_wake: W) -> bool
+    where
+        W: Fn() + Send + Sync + 'static,
+    {
+        if self.is_busy() {
+            return false;
+        }
+        match self.state.clone() {
+            UpdaterState::Available(info) => {
+                match self.capability() {
+                    InstallCapability::Supported => {
+                        self.start_download(info, on_wake);
+                    }
+                    InstallCapability::ReadOnly(reason)
+                    | InstallCapability::Unsupported(reason) => {
+                        self.state = UpdaterState::Error {
+                            message: reason,
+                            retry: ErrorRetry::None,
+                        };
+                    }
+                }
+                false
+            }
+            UpdaterState::ReadyToInstall { .. } => true,
+            UpdaterState::Error {
+                retry: ErrorRetry::Check,
+                ..
+            } => {
+                self.start_check(true, on_wake);
+                false
+            }
+            UpdaterState::Error {
+                retry: ErrorRetry::Download(info),
+                ..
+            } => {
+                self.start_download(info, on_wake);
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// Consumes the pending 1-click auto-install trigger once download + verification completes.
+    pub fn take_auto_install_ready(&mut self) -> bool {
+        if self.auto_install_on_ready && matches!(self.state, UpdaterState::ReadyToInstall { .. }) {
+            self.auto_install_on_ready = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Clears any pending auto-install trigger (e.g., if download completed during Match view)
+    /// so the user can install from the stationary `Install vX.Y.Z` button after the match.
+    pub fn clear_auto_install_ready(&mut self) {
+        if matches!(self.state, UpdaterState::ReadyToInstall { .. }) {
+            self.auto_install_on_ready = false;
+        }
     }
 
     #[cfg(test)]
-    pub fn set_test_state(&mut self, state: UpdaterState, drawer_open: bool) {
+    pub fn set_test_state(&mut self, state: UpdaterState) {
         self.state = state;
-        self.drawer_open = drawer_open;
+        self.auto_install_on_ready = false;
     }
 
     #[cfg(test)]
     pub fn set_test_capability(&mut self, capability: InstallCapability) {
         self.capability = Some(capability);
-    }
-
-    pub fn dismiss_drawer(&mut self) {
-        if self.install_in_progress {
-            return;
-        }
-        match &self.state {
-            UpdaterState::Available(info) => {
-                self.snoozed_version = Some(info.version.clone());
-            }
-            UpdaterState::Error { .. } => {
-                self.state = UpdaterState::Idle;
-            }
-            _ => {}
-        }
-        self.drawer_open = false;
-    }
-
-    /// Defers installation when the user clicks "Later", keeping the verified update staged.
-    pub fn defer_install(&mut self) {
-        if matches!(self.state, UpdaterState::ReadyToInstall { .. }) {
-            self.drawer_open = false;
-        }
-    }
-
-    /// Requests cancellation of an active in-app download.
-    pub fn cancel_download(&mut self) {
-        if let Some(flag) = &self.download_cancel {
-            flag.store(true, Ordering::Release);
-        }
     }
 
     /// Latches `install_in_progress = true` and transitions `ReadyToInstall` -> `Installing`.
@@ -772,6 +884,7 @@ impl UpdaterController {
         match prev {
             UpdaterState::ReadyToInstall { info, staged } => {
                 self.install_in_progress = true;
+                self.auto_install_on_ready = false;
                 self.state = UpdaterState::Installing { info: info.clone() };
                 Some((info, staged))
             }
@@ -786,17 +899,16 @@ impl UpdaterController {
     /// Honors `err.is_retryable()` so `RollbackFailed` never offers a destructive Retry button.
     pub fn finish_install_error(&mut self, info: ReleaseInfo, err: SelfUpdateError) {
         self.install_in_progress = false;
+        self.auto_install_on_ready = false;
         let retry = if err.is_retryable() {
-            ErrorRetry::Download(info.clone())
+            ErrorRetry::Download(info)
         } else {
             ErrorRetry::None
         };
         self.state = UpdaterState::Error {
             message: err.user_message(),
-            release_url: info.release_url,
             retry,
         };
-        self.drawer_open = true;
     }
 
     pub fn start_check<W>(&mut self, manual: bool, on_wake: W)
@@ -821,9 +933,6 @@ impl UpdaterController {
             return;
         }
 
-        if manual {
-            self.snoozed_version = None;
-        }
         self.state = UpdaterState::Checking { manual };
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
@@ -851,10 +960,8 @@ impl UpdaterController {
             if manual {
                 self.state = UpdaterState::Error {
                     message: MSG_CHECK_FAILED.to_string(),
-                    release_url: GITHUB_RELEASES_URL.to_string(),
                     retry: ErrorRetry::Check,
                 };
-                self.drawer_open = true;
             } else {
                 self.state = UpdaterState::Idle;
             }
@@ -870,27 +977,21 @@ impl UpdaterController {
         }
         let Some(data_dir) = crate::platform::app_data_dir() else {
             self.state = UpdaterState::Error {
-                message: "Could not resolve application data folder. Use Download on GitHub."
-                    .to_string(),
-                release_url: info.release_url.clone(),
+                message: "Could not resolve application data folder.".to_string(),
                 retry: ErrorRetry::Download(info),
             };
-            self.drawer_open = true;
             return;
         };
         let Ok(current_exe) = std::env::current_exe() else {
             self.state = UpdaterState::Error {
-                message: "Could not locate current executable. Use Download on GitHub.".to_string(),
-                release_url: info.release_url.clone(),
+                message: "Could not locate current executable.".to_string(),
                 retry: ErrorRetry::Download(info),
             };
-            self.drawer_open = true;
             return;
         };
 
         let config = blitz_self_update_config(data_dir);
-        let cancel = Arc::new(AtomicBool::new(false));
-        let cancel_worker = Arc::clone(&cancel);
+        let cancel_worker = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
 
         self.state = UpdaterState::Downloading {
@@ -900,9 +1001,8 @@ impl UpdaterController {
                 total_bytes: None,
             },
         };
-        self.drawer_open = true;
+        self.auto_install_on_ready = true;
         self.download_rx = Some(rx);
-        self.download_cancel = Some(cancel);
 
         let wake = Arc::new(on_wake);
         let wake_final = Arc::clone(&wake);
@@ -949,15 +1049,11 @@ impl UpdaterController {
 
         if spawn_res.is_err() {
             self.download_rx = None;
-            self.download_cancel = None;
+            self.auto_install_on_ready = false;
             self.state = UpdaterState::Error {
-                message:
-                    "Could not start update download thread. Try again or use Download on GitHub."
-                        .to_string(),
-                release_url: info.release_url.clone(),
+                message: "Could not start update download thread. Try again.".to_string(),
                 retry: ErrorRetry::Download(info),
             };
-            self.drawer_open = true;
         }
     }
 
@@ -974,26 +1070,17 @@ impl UpdaterController {
                                 if self.capability.is_none() {
                                     self.capability = Some(check_install_capability(&RealFileOps));
                                 }
-                                if manual {
-                                    self.snoozed_version = None;
-                                    self.drawer_open = true;
-                                }
                                 self.state = UpdaterState::Available(info);
                             }
                             Ok(None) => {
                                 self.state = UpdaterState::UpToDate { manual };
-                                if manual {
-                                    self.drawer_open = false;
-                                }
                             }
                             Err(()) => {
                                 if manual {
                                     self.state = UpdaterState::Error {
                                         message: MSG_CHECK_FAILED.to_string(),
-                                        release_url: GITHUB_RELEASES_URL.to_string(),
                                         retry: ErrorRetry::Check,
                                     };
-                                    self.drawer_open = true;
                                 } else {
                                     // Background check fails silently so offline users see zero noise.
                                     self.state = UpdaterState::Idle;
@@ -1014,10 +1101,8 @@ impl UpdaterController {
             if manual {
                 self.state = UpdaterState::Error {
                     message: MSG_CHECK_FAILED.to_string(),
-                    release_url: GITHUB_RELEASES_URL.to_string(),
                     retry: ErrorRetry::Check,
                 };
-                self.drawer_open = true;
             } else {
                 self.state = UpdaterState::Idle;
             }
@@ -1057,23 +1142,22 @@ impl UpdaterController {
                             match res {
                                 Ok(staged) => {
                                     self.state = UpdaterState::ReadyToInstall { info, staged };
-                                    self.drawer_open = true;
                                 }
                                 Err(SelfUpdateError::Cancelled) => {
+                                    self.auto_install_on_ready = false;
                                     self.state = UpdaterState::Available(info);
                                 }
                                 Err(err) => {
+                                    self.auto_install_on_ready = false;
                                     let retry = if err.is_retryable() {
-                                        ErrorRetry::Download(info.clone())
+                                        ErrorRetry::Download(info)
                                     } else {
                                         ErrorRetry::None
                                     };
                                     self.state = UpdaterState::Error {
                                         message: err.user_message(),
-                                        release_url: info.release_url,
                                         retry,
                                     };
-                                    self.drawer_open = true;
                                 }
                             }
                         }
@@ -1088,6 +1172,7 @@ impl UpdaterController {
             }
         }
         if dl_disconnected {
+            self.auto_install_on_ready = false;
             let info = match &self.state {
                 UpdaterState::Downloading { info, .. } | UpdaterState::Verifying { info } => {
                     Some(info.clone())
@@ -1096,17 +1181,14 @@ impl UpdaterController {
             };
             if let Some(info) = info {
                 self.state = UpdaterState::Error {
-                    message: "Update download stopped unexpectedly. Click Retry or use Download on GitHub."
+                    message: "Update download stopped unexpectedly. Click Retry update."
                         .to_string(),
-                    release_url: info.release_url.clone(),
                     retry: ErrorRetry::Download(info),
                 };
-                self.drawer_open = true;
             }
         }
         if clear_dl {
             self.download_rx = None;
-            self.download_cancel = None;
         }
     }
 }
@@ -1123,6 +1205,7 @@ fn run_release_check() -> Result<Option<ReleaseInfo>, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
 
     #[test]
     fn semver_parsing_and_comparison() {
@@ -1505,28 +1588,35 @@ mod tests {
     }
 
     #[test]
-    fn controller_snooze_and_pill_visibility_rules() {
+    fn stationary_top_button_descriptors_and_direct_action_rules() {
         let mut ctrl = UpdaterController::new();
-        assert_eq!(ctrl.top_pill_label(), None);
+        assert_eq!(ctrl.top_button(), None);
 
         let info = ReleaseInfo {
             version: "0.4.1".to_string(),
-            summary: Some("Compact drawers".to_string()),
+            summary: Some("Compact layout".to_string()),
             release_url: "https://github.com/Nemreaper/Nem-Blitz-Caller/releases/tag/v0.4.1"
                 .to_string(),
             assets: Vec::new(),
         };
 
-        ctrl.state = UpdaterState::Available(info);
-        assert_eq!(ctrl.top_pill_label().as_deref(), Some("Update v0.4.1"));
+        ctrl.state = UpdaterState::Available(info.clone());
+        let btn = ctrl.top_button().expect("available update shows button");
+        assert_eq!(btn.label, "Update v0.4.1");
+        assert!(btn.enabled);
+        assert_eq!(btn.tone, TopUpdateTone::Accent);
+        assert!(!btn.tooltip.contains("GitHub"));
 
-        ctrl.toggle_drawer();
-        assert!(ctrl.drawer_open());
-
-        // Dismissing snoozes this version for the current session and hides the pill.
-        ctrl.dismiss_drawer();
-        assert!(!ctrl.drawer_open());
-        assert_eq!(ctrl.top_pill_label(), None);
+        // Non-writable install target surfaces stationary non-retryable error without GitHub link.
+        ctrl.set_test_capability(InstallCapability::ReadOnly(
+            "Install folder is read-only.".to_string(),
+        ));
+        assert!(!ctrl.trigger_top_action(|| {}));
+        let err_btn = ctrl.top_button().expect("error state shows button");
+        assert_eq!(err_btn.label, "Update error");
+        assert!(!err_btn.enabled);
+        assert_eq!(err_btn.tone, TopUpdateTone::Error);
+        assert!(err_btn.tooltip.contains("read-only"));
     }
 
     #[test]
@@ -1602,7 +1692,7 @@ mod tests {
 
     #[test]
     fn controller_poll_transitions_on_error_and_disconnected_worker() {
-        // Background error -> Idle (silent, drawer stays closed).
+        // Background error -> Idle (silent, no top button).
         let mut ctrl = UpdaterController::new();
         let (tx, rx) = mpsc::channel();
         ctrl.state = UpdaterState::Checking { manual: false };
@@ -1614,9 +1704,9 @@ mod tests {
         .unwrap();
         ctrl.poll();
         assert_eq!(ctrl.state(), &UpdaterState::Idle);
-        assert!(!ctrl.drawer_open());
+        assert_eq!(ctrl.top_button(), None);
 
-        // Manual error -> Error (drawer opens), dismiss -> Idle.
+        // Manual error -> Error (stationary Retry update button).
         let (tx, rx) = mpsc::channel();
         ctrl.state = UpdaterState::Checking { manual: true };
         ctrl.rx = Some(rx);
@@ -1627,10 +1717,10 @@ mod tests {
         .unwrap();
         ctrl.poll();
         assert!(matches!(ctrl.state(), UpdaterState::Error { .. }));
-        assert!(ctrl.drawer_open());
-        ctrl.dismiss_drawer();
-        assert_eq!(ctrl.state(), &UpdaterState::Idle);
-        assert!(!ctrl.drawer_open());
+        let err_btn = ctrl.top_button().expect("manual error shows retry button");
+        assert_eq!(err_btn.label, "Retry update");
+        assert!(err_btn.enabled);
+        assert_eq!(err_btn.tone, TopUpdateTone::Error);
 
         // Disconnected worker (simulated panic) must NOT leave controller stuck in Checking.
         let (tx, rx) = mpsc::channel::<WorkerEvent>();
@@ -1704,9 +1794,9 @@ mod tests {
 
     #[test]
     fn start_check_maps_thread_spawn_errors_cleanly_and_recovers_from_worker_panic() {
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::AtomicBool;
 
-        // Manual check spawn error -> Error state with drawer open, not stuck in Checking.
+        // Manual check spawn error -> Error state with retry button, not stuck in Checking.
         let mut ctrl = UpdaterController::new();
         ctrl.start_check_with(
             true,
@@ -1716,9 +1806,12 @@ mod tests {
         );
         assert!(!ctrl.is_busy());
         assert!(matches!(ctrl.state(), UpdaterState::Error { .. }));
-        assert!(ctrl.drawer_open());
+        assert_eq!(
+            ctrl.top_button().map(|b| b.label).as_deref(),
+            Some("Retry update")
+        );
 
-        // Background check spawn error -> Idle silently, drawer stays closed.
+        // Background check spawn error -> Idle silently, no top button.
         let mut bg = UpdaterController::new();
         bg.start_check_with(
             false,
@@ -1728,7 +1821,7 @@ mod tests {
         );
         assert!(!bg.is_busy());
         assert_eq!(bg.state(), &UpdaterState::Idle);
-        assert!(!bg.drawer_open());
+        assert_eq!(bg.top_button(), None);
 
         // Real worker thread panic unwinds cleanly (requires panic = "unwind"), fires wake callback, and poll() recovers.
         let mut panic_ctrl = UpdaterController::new();
@@ -1772,7 +1865,10 @@ mod tests {
             "wake callback must fire even on worker panic unwind"
         );
         assert!(matches!(panic_ctrl.state(), UpdaterState::Error { .. }));
-        assert!(panic_ctrl.drawer_open());
+        assert_eq!(
+            panic_ctrl.top_button().map(|b| b.label).as_deref(),
+            Some("Retry update")
+        );
 
         // Release profile must configure panic = "unwind" so worker crash recovery works in release builds.
         let cargo_toml = include_str!("../Cargo.toml");
@@ -1868,10 +1964,15 @@ mod tests {
                 total_bytes: Some(100),
             },
         };
-        ctrl.drawer_open = true;
+        ctrl.auto_install_on_ready = true;
         ctrl.download_rx = Some(rx);
         assert!(ctrl.is_busy());
-        assert_eq!(ctrl.top_pill_label().as_deref(), Some("Update v0.9.3"));
+        let dl_btn = ctrl
+            .top_button()
+            .expect("downloading shows disabled button");
+        assert_eq!(dl_btn.label, "Updating 0%");
+        assert!(!dl_btn.enabled);
+        assert_eq!(dl_btn.tone, TopUpdateTone::Busy);
 
         tx.send(DownloadWorkerEvent::Progress(DownloadProgress {
             downloaded_bytes: 50,
@@ -1889,22 +1990,33 @@ mod tests {
                 ..
             }
         ));
+        assert_eq!(
+            ctrl.top_button().map(|b| b.label).as_deref(),
+            Some("Updating 50%")
+        );
 
         tx.send(DownloadWorkerEvent::Verifying).unwrap();
         ctrl.poll();
         assert!(matches!(ctrl.state(), UpdaterState::Verifying { .. }));
+        assert_eq!(
+            ctrl.top_button().map(|b| b.label).as_deref(),
+            Some("Verifying...")
+        );
 
         tx.send(DownloadWorkerEvent::Done(Ok(staged.clone())))
             .unwrap();
         ctrl.poll();
         assert!(matches!(ctrl.state(), UpdaterState::ReadyToInstall { .. }));
         assert!(!ctrl.is_busy());
+        assert!(ctrl.take_auto_install_ready());
+        assert!(!ctrl.take_auto_install_ready());
 
-        // "Later" closes drawer while preserving staged update and pill visibility.
-        ctrl.defer_install();
-        assert!(!ctrl.drawer_open());
-        assert!(matches!(ctrl.state(), UpdaterState::ReadyToInstall { .. }));
-        assert_eq!(ctrl.top_pill_label().as_deref(), Some("Update v0.9.3"));
+        // Stationary ReadyToInstall button triggers immediate install on click.
+        let ready_btn = ctrl.top_button().expect("ready state shows Install button");
+        assert_eq!(ready_btn.label, "Install v0.9.3");
+        assert!(ready_btn.enabled);
+        assert_eq!(ready_btn.tone, TopUpdateTone::Ready);
+        assert!(ctrl.trigger_top_action(|| {}));
 
         // begin_install latches install_in_progress and blocks manual checks/re-entry.
         let (started_info, started_staged) = ctrl.begin_install().expect("begin_install");
@@ -1920,6 +2032,9 @@ mod tests {
             |_| panic!("must not spawn while installing"),
         );
         assert!(matches!(ctrl.state(), UpdaterState::Installing { .. }));
+        let inst_btn = ctrl.top_button().expect("installing shows disabled button");
+        assert_eq!(inst_btn.label, "Installing...");
+        assert!(!inst_btn.enabled);
 
         // Error recovery (including D2 StagedArchiveMissing) clears latch and retains retry.
         ctrl.finish_install_error(
@@ -1928,7 +2043,6 @@ mod tests {
         );
         assert!(!ctrl.install_in_progress());
         assert!(!ctrl.is_busy());
-        assert!(ctrl.drawer_open());
         assert!(matches!(
             ctrl.state(),
             UpdaterState::Error {
@@ -1936,6 +2050,9 @@ mod tests {
                 ..
             }
         ));
+        let retry_btn = ctrl.top_button().expect("retryable error shows Retry");
+        assert_eq!(retry_btn.label, "Retry update");
+        assert!(retry_btn.enabled);
 
         // Non-retryable RollbackFailed clears latch and disables Retry (ErrorRetry::None).
         ctrl.finish_install_error(
@@ -1948,9 +2065,13 @@ mod tests {
             },
         );
         assert!(!ctrl.install_in_progress());
-        assert!(ctrl.drawer_open());
+        let fatal_btn = ctrl
+            .top_button()
+            .expect("fatal error shows disabled button");
+        assert_eq!(fatal_btn.label, "Update error");
+        assert!(!fatal_btn.enabled);
         match ctrl.state() {
-            UpdaterState::Error { message, retry, .. } => {
+            UpdaterState::Error { message, retry } => {
                 assert_eq!(retry, &ErrorRetry::None);
                 assert!(message.contains("NemBlitzCaller.exe.old"));
                 assert!(message.contains("NemBlitzCaller.exe"));
@@ -1973,5 +2094,18 @@ mod tests {
             .unwrap();
         ctrl.poll();
         assert_eq!(ctrl.state(), &UpdaterState::Available(info));
+    }
+
+    #[test]
+    fn windows_shell_icon_cache_refresh_constants_and_desktop_launcher_do_not_panic() {
+        use crate::self_update::Launcher;
+
+        #[cfg(windows)]
+        {
+            assert_eq!(SHCNE_ASSOCCHANGED, 0x0800_0000);
+            assert_eq!(SHCNF_IDLIST, 0x0000);
+        }
+        notify_windows_icon_cache_refresh();
+        DesktopLauncher.notify_shell_icon_cache_refresh();
     }
 }
