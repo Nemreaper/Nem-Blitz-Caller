@@ -54,6 +54,9 @@ pub(super) struct LayoutMetrics {
     pub match_enemy_bar_text: Option<String>,
     pub match_card_viewport_h: Option<f32>,
     pub setup_truncated_labels: Vec<String>,
+    pub disabled_spec_tooltips: Vec<(u8, String)>,
+    pub strat_single_top_viewport: Option<Rect>,
+    pub strat_card_rects: std::cell::RefCell<Vec<(String, Rect)>>,
 }
 
 #[cfg(test)]
@@ -68,6 +71,9 @@ impl LayoutMetrics {
         self.match_enemy_bar_text = None;
         self.match_card_viewport_h = None;
         self.setup_truncated_labels.clear();
+        self.disabled_spec_tooltips.clear();
+        self.strat_single_top_viewport = None;
+        self.strat_card_rects.borrow_mut().clear();
     }
 }
 
@@ -88,6 +94,8 @@ pub struct BlitzApp {
     zoom: f32,
     #[cfg(test)]
     pub(super) metrics: LayoutMetrics,
+    #[cfg(test)]
+    pub(super) force_hover_slots_for_test: bool,
     /// Timestamp and pointer position of the last mouse card copy to ignore accidental slow double-clicks.
     last_card_click: Option<(f64, egui::Pos2)>,
     /// `(spec_id, timestamp)` after crossing the 8/8 full-team boundary so rapid clicks cannot immediately reverse.
@@ -209,6 +217,8 @@ impl BlitzApp {
             zoom: prefs.zoom,
             #[cfg(test)]
             metrics: LayoutMetrics::default(),
+            #[cfg(test)]
+            force_hover_slots_for_test: false,
             last_card_click: None,
             last_full_spec_click: None,
             scroll_to_next: None,
@@ -1202,6 +1212,7 @@ mod tests {
             entered_match_maximized: false,
             zoom: 1.0,
             metrics: LayoutMetrics::default(),
+            force_hover_slots_for_test: false,
             last_card_click: None,
             last_full_spec_click: None,
             scroll_to_next: None,
@@ -2783,5 +2794,86 @@ mod tests {
         assert_eq!(plans.len(), 3, "copy after clear_team must create Plan 3");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn f7_pinned_and_hovered_slot_labels_never_truncate_at_960x620_for_all_40_specs() {
+        for spec_id in 0..crate::specs::SPEC_COUNT as u8 {
+            let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+            theme::install(&ctx);
+            let mut team = Team::new();
+            for _ in 0..8 {
+                team.add(spec_id);
+            }
+            app.session = MatchSession::new(
+                Map::Eots,
+                Side::Alliance,
+                team,
+                Prefix::Bg,
+                Some(spec_id),
+                Vec::new(),
+            );
+            app.force_hover_slots_for_test = true;
+            let _ = run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
+            assert!(
+                app.metrics.setup_truncated_labels.is_empty(),
+                "Pinned+hovered slot truncated at 960x620 for spec {} ({}): {:?}",
+                spec_id,
+                crate::specs::spec(spec_id).short,
+                app.metrics.setup_truncated_labels
+            );
+        }
+    }
+
+    #[test]
+    fn f7_unused_spec_grid_buttons_at_full_8_of_8_have_helpful_tooltips() {
+        let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        theme::install(&ctx);
+        assert_eq!(app.session.team().len(), 8);
+        let _ = run_setup_frame(&ctx, &mut app, SETUP_MIN_SIZE);
+
+        // 8 unique specs in test_app -> 32 unused spec buttons must each expose a full-team tooltip.
+        assert_eq!(
+            app.metrics.disabled_spec_tooltips.len(),
+            crate::specs::SPEC_COUNT - 8
+        );
+        for (spec_id, tip) in &app.metrics.disabled_spec_tooltips {
+            let s = crate::specs::spec(*spec_id);
+            assert!(
+                tip.contains(s.name) && tip.contains(s.class.name()),
+                "Tooltip missing spec/class name: {tip}"
+            );
+            assert!(
+                tip.contains("8/8") && tip.contains("remove"),
+                "Tooltip for disabled 8/8 spec button should explain full roster and removal: {tip}"
+            );
+        }
+    }
+
+    #[test]
+    fn p6_eots_notes_card_renders_without_bottom_fold_clipping_at_1180x760() {
+        let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+        theme::install(&ctx);
+        let _ = run_setup_frame(&ctx, &mut app, vec2(1180.0, 760.0));
+
+        let viewport = app
+            .metrics
+            .strat_single_top_viewport
+            .expect("single-col strategy viewport should record at 1180x760");
+        let notes_rect = app
+            .metrics
+            .strat_card_rects
+            .borrow()
+            .iter()
+            .find(|(lbl, _)| lbl == "Notes")
+            .map(|(_, r)| *r)
+            .expect("EOTS demo roster should render Notes card");
+        assert!(
+            notes_rect.bottom() <= viewport.bottom(),
+            "EOTS Notes card bottom ({:.1}) clips past strat_single_top viewport bottom ({:.1}) by {:.1}px at 1180x760",
+            notes_rect.bottom(),
+            viewport.bottom(),
+            notes_rect.bottom() - viewport.bottom()
+        );
     }
 }

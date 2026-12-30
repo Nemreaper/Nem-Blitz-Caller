@@ -91,12 +91,19 @@ pub fn class_color(c: Class) -> Color32 {
 
 /// Lifts dark class colors (DK, DH, Shaman, Warlock) for crisp legibility on obsidian.
 pub fn readable_class_color(c: Class) -> Color32 {
-    let col = class_color(c);
-    let lum = 0.2126 * col.r() as f32 + 0.7152 * col.g() as f32 + 0.0722 * col.b() as f32;
-    if lum < 110.0 {
-        mix(col, Color32::WHITE, 0.28)
-    } else {
-        col
+    match c {
+        // Explicit high-contrast roster chip colors (>= 6:1 against #0B0B0B ink).
+        Class::DemonHunter => Color32::from_rgb(0xC7, 0x63, 0xEB),
+        Class::Shaman => Color32::from_rgb(0x4B, 0xA3, 0xFF),
+        _ => {
+            let col = class_color(c);
+            let lum = 0.2126 * col.r() as f32 + 0.7152 * col.g() as f32 + 0.0722 * col.b() as f32;
+            if lum < 110.0 {
+                mix(col, Color32::WHITE, 0.28)
+            } else {
+                col
+            }
+        }
     }
 }
 
@@ -280,8 +287,9 @@ pub fn install(ctx: &egui::Context) {
         scroll.bar_width = 6.0;
         scroll.bar_inner_margin = 4.0;
         scroll.bar_outer_margin = 2.0;
-        scroll.dormant_handle_opacity = 0.45;
-        scroll.active_handle_opacity = 0.85;
+        scroll.foreground_color = false;
+        scroll.dormant_handle_opacity = 1.0;
+        scroll.active_handle_opacity = 1.0;
         style.spacing.scroll = scroll;
         style.animation_time = 0.0;
 
@@ -299,15 +307,17 @@ pub fn install(ctx: &egui::Context) {
         w.noninteractive.bg_fill = BG;
         w.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
         w.noninteractive.fg_stroke = Stroke::new(1.0, INK);
-        w.inactive.bg_fill = SURFACE2;
+        // Solid ScrollArea handles read widgets.{inactive,hovered,active}.bg_fill
+        // (locked Nem-Obsidian #424242 idle / #9E9E9E hovered & active).
+        w.inactive.bg_fill = BORDER_HI;
         w.inactive.weak_bg_fill = SURFACE2;
         w.inactive.bg_stroke = Stroke::new(1.0, BORDER);
         w.inactive.fg_stroke = Stroke::new(1.0, INK);
-        w.hovered.bg_fill = SURFACE_HI;
+        w.hovered.bg_fill = MUTED;
         w.hovered.weak_bg_fill = SURFACE_HI;
         w.hovered.bg_stroke = Stroke::new(1.0, BORDER_HI);
         w.hovered.fg_stroke = Stroke::new(1.0, INK);
-        w.active.bg_fill = ORANGE_BG;
+        w.active.bg_fill = MUTED;
         w.active.weak_bg_fill = ORANGE_BG;
         w.active.bg_stroke = Stroke::new(1.0, ORANGE);
         w.active.fg_stroke = Stroke::new(1.0, INK);
@@ -447,6 +457,29 @@ mod tests {
     }
 
     #[test]
+    fn p4_high_contrast_roster_chip_colors_for_dh_and_shaman() {
+        let dh = readable_class_color(Class::DemonHunter);
+        let shaman = readable_class_color(Class::Shaman);
+        let dark_ink = Color32::from_rgb(0x0B, 0x0B, 0x0B);
+
+        assert_eq!(dh, Color32::from_rgb(0xC7, 0x63, 0xEB));
+        assert_eq!(text_on(dh), dark_ink);
+        let dh_ratio = contrast_ratio(dh, dark_ink);
+        assert!(
+            dh_ratio >= 6.0,
+            "Devourer DH chip contrast against #0B0B0B ink was {dh_ratio:.2}, expected >= 6.0"
+        );
+
+        assert_eq!(shaman, Color32::from_rgb(0x4B, 0xA3, 0xFF));
+        assert_eq!(text_on(shaman), dark_ink);
+        let sh_ratio = contrast_ratio(shaman, dark_ink);
+        assert!(
+            sh_ratio >= 6.0,
+            "Enh Shaman chip contrast against #0B0B0B ink was {sh_ratio:.2}, expected >= 6.0"
+        );
+    }
+
+    #[test]
     fn mix_and_text_on_behave_predictably_across_palette() {
         assert_eq!(mix(BG, ACCENT, 0.0), BG);
         assert_eq!(mix(BG, ACCENT, 1.0), ACCENT);
@@ -498,15 +531,29 @@ mod tests {
             CornerRadius::same(RADIUS)
         );
 
-        // Neutral obsidian buttons — strictly zero legacy blue-grey (#3E495B / #5A6880) fills.
+        // P6: solid scrollbar thumb colors use locked Nem-Obsidian #424242 (idle) / #9E9E9E (hovered/active),
+        // while weak_bg_fill preserves neutral obsidian surfaces with zero legacy blue-grey (#3E495B / #5A6880).
         let legacy_inactive = Color32::from_rgb(0x3E, 0x49, 0x5B);
         let legacy_hovered = Color32::from_rgb(0x5A, 0x68, 0x80);
-        assert_eq!(style.visuals.widgets.inactive.bg_fill, SURFACE2);
+        assert!(!style.spacing.scroll.floating);
+        assert!(!style.spacing.scroll.foreground_color);
+        assert_eq!(
+            style.visuals.widgets.inactive.bg_fill,
+            Color32::from_rgb(0x42, 0x42, 0x42)
+        );
         assert_eq!(style.visuals.widgets.inactive.weak_bg_fill, SURFACE2);
         assert_ne!(style.visuals.widgets.inactive.bg_fill, legacy_inactive);
-        assert_eq!(style.visuals.widgets.hovered.bg_fill, SURFACE_HI);
+        assert_eq!(
+            style.visuals.widgets.hovered.bg_fill,
+            Color32::from_rgb(0x9E, 0x9E, 0x9E)
+        );
         assert_eq!(style.visuals.widgets.hovered.weak_bg_fill, SURFACE_HI);
         assert_ne!(style.visuals.widgets.hovered.bg_fill, legacy_hovered);
+        assert_eq!(
+            style.visuals.widgets.active.bg_fill,
+            Color32::from_rgb(0x9E, 0x9E, 0x9E)
+        );
+        assert_eq!(style.visuals.widgets.active.weak_bg_fill, ORANGE_BG);
 
         // 5-step typography scale and suite font families.
         assert_eq!(

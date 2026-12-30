@@ -535,11 +535,11 @@ impl BlitzApp {
         let dense_row_h = if compact_cards || medium_match {
             24.0
         } else if tight_dock {
-            26.0
+            25.0
         } else {
             28.0
         };
-        let dock_row_gap = if compact_cards || medium_match {
+        let dock_row_gap = if compact_cards || medium_match || tight_dock {
             4.0
         } else {
             5.0
@@ -567,7 +567,13 @@ impl BlitzApp {
             0.0
         };
         let dock_btn_h = if compact_cards { 21.0 } else { 25.0 };
-        let dock_chrome = if compact_cards { 30.0 } else { 36.0 };
+        let dock_chrome = if compact_cards {
+            28.0
+        } else if tight_dock {
+            31.0
+        } else {
+            36.0
+        };
         let sep_h = if compact_cards { 15.0 } else { 19.0 };
         let max_dock_h = if self.custom_editor_open {
             (total_h * 0.66)
@@ -577,7 +583,7 @@ impl BlitzApp {
             (total_h * 0.56).max(162.0)
         };
         let dock_h = if self.quick_dock_open {
-            (dock_chrome + editor_h + measured_grid_h + 4.0).min(max_dock_h)
+            (dock_chrome + editor_h + measured_grid_h + 2.0).min(max_dock_h)
         } else {
             34.0
         };
@@ -604,7 +610,7 @@ impl BlitzApp {
             let sa_out = sa.show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = if compact_cards {
                     4.0
-                } else if medium_match {
+                } else if medium_match || tight_dock {
                     4.5
                 } else {
                     6.0
@@ -612,7 +618,7 @@ impl BlitzApp {
                 for (pos, idx) in top_order.into_iter().enumerate() {
                     if let Some(sec) = self.session.plan().sections.get(idx) {
                         if pos > 0 {
-                            ui.add_space(if compact_cards || medium_match {
+                            ui.add_space(if compact_cards || medium_match || tight_dock {
                                 2.0
                             } else {
                                 4.0
@@ -637,8 +643,11 @@ impl BlitzApp {
                 ui.add_space(10.0);
             });
             #[cfg(test)]
-            if self.match_view {
-                self.metrics.match_card_viewport_h = Some(sa_out.inner_rect.height());
+            {
+                self.metrics.strat_single_top_viewport = Some(sa_out.inner_rect);
+                if self.match_view {
+                    self.metrics.match_card_viewport_h = Some(sa_out.inner_rect.height());
+                }
             }
             if sa_out.content_size.y > sa_out.inner_rect.height() + 2.0
                 && sa_out.state.clamped_offset().y + sa_out.inner_rect.height()
@@ -1086,6 +1095,11 @@ impl BlitzApp {
                 } else {
                     card(ui, line, state)
                 };
+                #[cfg(test)]
+                self.metrics
+                    .strat_card_rects
+                    .borrow_mut()
+                    .push((line.label.to_string(), resp.rect));
                 if is_next && let Some(from_kb) = opts.scroll_next {
                     resp.scroll_to_me(if from_kb { Some(Align::TOP) } else { None });
                 }

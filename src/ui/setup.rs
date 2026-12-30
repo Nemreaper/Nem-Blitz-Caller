@@ -7,7 +7,7 @@ use eframe::egui::{
 
 use crate::comp::MAX_TEAM;
 use crate::platform::CMD_KEY_LABEL;
-use crate::specs::{Class, Role, spec, specs_of};
+use crate::specs::{Class, Role, Spec, spec, specs_of};
 use crate::strategy::Map;
 use crate::theme::{
     self, ACCENT, BG, BORDER, BORDER_HI, CARD_RADIUS, FONT_CONTROL, FONT_META, INK, INK2, MUTED,
@@ -21,6 +21,36 @@ use super::widgets::{
     render_team_summary, section_rule, section_title, section_title_inline, small_button,
     small_button_sized,
 };
+
+pub(super) fn spec_button_tooltip(s: &Spec, class: Class, count: usize, full: bool) -> String {
+    let role_name = match s.role {
+        Role::Tank => "Tank",
+        Role::Healer => "Healer",
+        Role::Melee => "Melee DPS",
+        Role::Ranged => "Ranged DPS",
+    };
+    if count > 0 && full {
+        format!(
+            "{} {} ({role_name} · {count} in team · click or right-click to remove)",
+            s.name,
+            class.name()
+        )
+    } else if full {
+        format!(
+            "{} {} ({role_name} · team full {MAX_TEAM}/{MAX_TEAM} · click a picked spec or roster chip to remove)",
+            s.name,
+            class.name()
+        )
+    } else if count > 0 {
+        format!(
+            "{} {} ({role_name} · {count} in team · right-click to remove)",
+            s.name,
+            class.name()
+        )
+    } else {
+        format!("{} {} ({role_name})", s.name, class.name())
+    }
+}
 
 impl BlitzApp {
     pub(super) fn map_list(&mut self, ui: &mut Ui) {
@@ -153,7 +183,10 @@ impl BlitzApp {
                         } else {
                             raw_cc
                         };
-                        let fill = if resp.hovered() {
+                        let hovered = resp.hovered();
+                        #[cfg(test)]
+                        let hovered = hovered || self.force_hover_slots_for_test;
+                        let fill = if hovered {
                             mix(cc, Color32::BLACK, 0.22)
                         } else {
                             cc
@@ -164,7 +197,7 @@ impl BlitzApp {
                         } else {
                             s.short.to_string()
                         };
-                        let label_owned = if resp.hovered() {
+                        let label_owned = if hovered {
                             format!("{base} ×")
                         } else {
                             base
@@ -186,7 +219,49 @@ impl BlitzApp {
                         if g.size().x > max_w {
                             g = p.layout_no_wrap(label_owned.clone(), font(FONT_META), fg);
                         }
-                        if g.size().x > max_w {
+                        // On narrow chips (960x620), long pinned+hovered labels like "* Guardian Druid ×"
+                        // drop the text markers in favor of a painted left pin bar + hover border so the
+                        // full spec name stays untruncated at the 12px typography floor.
+                        let mut compact_pin_bar = false;
+                        if g.size().x > max_w && (is_mine || hovered) {
+                            let compact_label = if is_mine && hovered {
+                                format!("*{}×", s.short)
+                            } else if is_mine {
+                                format!("*{}", s.short)
+                            } else {
+                                format!("{}×", s.short)
+                            };
+                            let cg = p.layout_no_wrap(compact_label, font(FONT_META), fg);
+                            if cg.size().x <= max_w {
+                                g = cg;
+                            } else {
+                                let plain_max_w = if is_mine {
+                                    (rect.width() - 8.0).max(16.0)
+                                } else {
+                                    max_w
+                                };
+                                let plain_g =
+                                    p.layout_no_wrap(s.short.to_string(), font(FONT_META), fg);
+                                if plain_g.size().x <= plain_max_w {
+                                    g = plain_g;
+                                    compact_pin_bar = is_mine;
+                                    if hovered && !resp.has_focus() {
+                                        p.rect_stroke(
+                                            rect,
+                                            r,
+                                            Stroke::new(1.0, fg),
+                                            StrokeKind::Inside,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        let effective_max_w = if compact_pin_bar {
+                            (rect.width() - 8.0).max(16.0)
+                        } else {
+                            max_w
+                        };
+                        if g.size().x > effective_max_w {
                             #[cfg(test)]
                             self.metrics
                                 .setup_truncated_labels
@@ -200,7 +275,17 @@ impl BlitzApp {
                             job.wrap.break_anywhere = true;
                             g = p.layout_job(job);
                         }
-                        p.galley(rect.center() - g.size() * 0.5, g, fg);
+                        if compact_pin_bar {
+                            let bar = Rect::from_min_max(
+                                rect.min + vec2(3.0, 5.0),
+                                egui::pos2(rect.left() + 5.5, rect.bottom() - 5.0),
+                            );
+                            p.rect_filled(bar, CornerRadius::same(1), fg);
+                            let center = egui::pos2(rect.center().x + 2.0, rect.center().y);
+                            p.galley(center - g.size() * 0.5, g, fg);
+                        } else {
+                            p.galley(rect.center() - g.size() * 0.5, g, fg);
+                        }
                         let player_hdr = match self.session.team().name(slot) {
                             Some(nm) => format!("{nm} ({} {})\n", s.name, s.class.name()),
                             None => format!("{} {}\n", s.name, s.class.name()),
@@ -415,30 +500,13 @@ impl BlitzApp {
                     }
                     p.galley(text_rect.center() - g.size() * 0.5, g, txt);
 
+                    let tip = spec_button_tooltip(s, class, count, full);
                     if interactive {
-                        let role_name = match s.role {
-                            Role::Tank => "Tank",
-                            Role::Healer => "Healer",
-                            Role::Melee => "Melee DPS",
-                            Role::Ranged => "Ranged DPS",
-                        };
-                        let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_ui(|ui| {
-                            if count > 0 && full {
-                                ui.label(format!(
-                                    "{} {} ({role_name} · {count} in team · click or right-click to remove)",
-                                    s.name,
-                                    class.name()
-                                ));
-                            } else if count > 0 {
-                                ui.label(format!(
-                                    "{} {} ({role_name} · {count} in team · right-click to remove)",
-                                    s.name,
-                                    class.name()
-                                ));
-                            } else {
-                                ui.label(format!("{} {} ({role_name})", s.name, class.name()));
-                            }
-                        });
+                        let resp =
+                            resp.on_hover_cursor(CursorIcon::PointingHand)
+                                .on_hover_ui(|ui| {
+                                    ui.label(&tip);
+                                });
                         if resp.clicked() {
                             clear_focus(ui, resp.id);
                             let now = ui.ctx().input(|i| i.time);
@@ -468,6 +536,12 @@ impl BlitzApp {
                             let (_, eff) = self.session.remove_last_spec(id, self.match_view);
                             self.apply_session_effects(&ctx, eff);
                         }
+                    } else {
+                        #[cfg(test)]
+                        self.metrics.disabled_spec_tooltips.push((id, tip.clone()));
+                        resp.on_hover_ui(|ui| {
+                            ui.label(&tip);
+                        });
                     }
                 }
             });

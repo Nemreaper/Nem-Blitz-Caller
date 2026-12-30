@@ -2,6 +2,13 @@
 
 All notable changes to **Nem: Blitz Caller** are documented in this file.
 
+## [1.1.2] - 2026-12-30
+
+### UI Polish & Contrast
+- **Scrollbars & Notes Fold:** Locked Nem-Obsidian `#424242` / `#9E9E9E` scrollbar thumbs and eliminated EOTS Notes scroll-fold clipping at `1180x760`.
+- **Setup Slot Labels & 8/8 Tooltips:** Prevented truncation on pinned and hovered Setup slot labels at `960x620` and added helpful tooltips on unused spec grid buttons at `8/8`.
+- **Roster Chip Contrast:** Updated Devourer Demon Hunter (`#C763EB`) and Enhancement Shaman (`#4BA3FF`) roster chip colors for higher contrast on dark surfaces.
+
 ## [1.1.1] - 2026-12-29
 
 ### Nem-Obsidian Desktop Suite Alignment (Round 3)
