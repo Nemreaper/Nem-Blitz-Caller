@@ -2,6 +2,13 @@
 
 All notable changes to **Nem: Blitz Caller** are documented in this file.
 
+## [1.1.1] - 2026-12-29
+
+### Nem-Obsidian Desktop Suite Alignment (Round 3)
+- **Surface Ladder & Top Chrome:** Adopted the canonical achromatic dark surface ladder (`#090909`–`#262626`), standardized `52px` top-left `28x28` Gold icon + title chrome with recessed `#090909` tab well and quiet ghost utilities, and 3-column framed panels with `12px` gutters.
+- **Typography & Licensing:** Aligned typography to the `Nem-PvP-Coach` font chain (`Segoe UI`/`Bahnschrift`/`Cascadia Mono` + bundled SIL OFL `Barlow`/`IBM Plex Mono`) with a hard `12px` floor and bundled SIL OFL `licenses/` across portable ZIP, Windows `Setup.exe`, and macOS app packages.
+- **Role, Faction & Layout Parity:** Added the 3px Horde-red faction indicator, Druid 4-spec Resto parity with inset role stripes, zero-truncation Setup team/spec slots, and a zero-overlap compact Match top bar.
+
 ## [1.1.0] - 2026-12-27
 
 ### Blitz Review Plan Producer

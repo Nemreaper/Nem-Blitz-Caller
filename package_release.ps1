@@ -96,6 +96,7 @@ try {
     New-Item -ItemType Directory -Force -Path $DeskStage | Out-Null
     Copy-Item -Force $ReleaseExe $DeskStage
     Copy-Item -Force (Join-Path $Root "README.txt") $DeskStage
+    Copy-Item -Recurse -Force (Join-Path $Root "licenses") (Join-Path $DeskStage "licenses")
     Copy-Item -Recurse -Force (Join-Path $Root "addon\NemBlitzBridge") (Join-Path $DeskStage "NemBlitzBridge")
 
     $DeskZip = Join-Path $Dist "NemBlitzCaller-v$Version-windows-x64.zip"
@@ -144,6 +145,7 @@ try {
         New-Item -ItemType Directory -Force -Path $InstallerStage | Out-Null
         Copy-Item -Force $ReleaseExe $InstallerStage
         Copy-Item -Force (Join-Path $Root "README.txt") $InstallerStage
+        Copy-Item -Recurse -Force (Join-Path $Root "licenses") (Join-Path $InstallerStage "licenses")
 
         $AbsSourceDir = [System.IO.Path]::GetFullPath($InstallerStage)
         $AbsOutputDir = [System.IO.Path]::GetFullPath($Dist)

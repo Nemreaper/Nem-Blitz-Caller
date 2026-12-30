@@ -23,11 +23,15 @@ use crate::platform::CMD_KEY_LABEL;
 use crate::prefs::{MATCH_DEFAULT_SIZE, MATCH_MIN_H, MATCH_MIN_W, Prefs, PrefsStore};
 use crate::session::{HoverCollapseEffect, MatchSession, NoticeEffect, PlanEffect, SessionEffects};
 use crate::strategy::{Map, Side};
-use crate::theme::{self, ACCENT, BG, BG_SIDE, BORDER, GREEN, TEXT, font_bold};
+use crate::theme::{
+    self, ACCENT, BG, BORDER, BORDER_HI, FONT_BODY, FONT_CONTROL, FONT_TITLE, INK, MUTED, ORANGE,
+    ORANGE_BG, PANEL_RADIUS, RAIL, ROW_LINE, STATUS_GREEN, SURFACE, SURFACE_HI, TEXT,
+    TOP_BAR_HEIGHT, TOP_BAR_ICON_SIZE, WELL, display, semi,
+};
 use crate::updater::UpdaterController;
 
 use self::widgets::{
-    action_pill, bridge_top_pill, clear_focus, pill, status_badge, update_top_pill,
+    action_pill, bridge_top_pill, clear_focus, ghost_dot_pill, pill, status_badge, update_top_pill,
 };
 
 pub(super) const STATUS_NOTICE_DURATION: Duration = Duration::from_secs(4);
@@ -49,6 +53,7 @@ pub(super) struct LayoutMetrics {
     pub match_enemy_bar_rect: Option<Rect>,
     pub match_enemy_bar_text: Option<String>,
     pub match_card_viewport_h: Option<f32>,
+    pub setup_truncated_labels: Vec<String>,
 }
 
 #[cfg(test)]
@@ -62,6 +67,7 @@ impl LayoutMetrics {
         self.match_enemy_bar_rect = None;
         self.match_enemy_bar_text = None;
         self.match_card_viewport_h = None;
+        self.setup_truncated_labels.clear();
     }
 }
 
@@ -511,33 +517,127 @@ impl BlitzApp {
 
     fn top_bar(&mut self, ui: &mut Ui) {
         let avail_w = ui.available_width();
-        let compact = self.match_view && avail_w < 720.0;
+        let compact = self.match_view && avail_w < 960.0;
         let update_pill = (!self.match_view)
             .then(|| self.updater.top_pill_label())
             .flatten();
-        let tight_setup = !self.match_view && avail_w < 1060.0 && update_pill.is_some();
+        let tight_setup = !self.match_view && avail_w < 1060.0;
         let mut brand_right = 0.0f32;
         let mut leftmost_pill = f32::INFINITY;
         ui.horizontal_centered(|ui| {
-            let icon_resp =
-                ui.add(egui::Image::new(&self.brand_tex).fit_to_exact_size(vec2(26.0, 26.0)));
-            brand_right = icon_resp.rect.right();
+            ui.add(
+                egui::Image::new(&self.brand_tex)
+                    .fit_to_exact_size(vec2(TOP_BAR_ICON_SIZE, TOP_BAR_ICON_SIZE)),
+            );
             if !compact {
-                ui.add_space(6.0);
-                let title_resp = ui.label(
-                    egui::RichText::new("Nem: Blitz Caller")
-                        .font(font_bold(18.0))
-                        .color(ACCENT),
-                );
-                brand_right = title_resp.rect.right();
+                ui.add_space(12.0);
+                let mut title_job = egui::text::LayoutJob::default();
+                for (word, col) in [("Nem ", INK), ("Blitz Caller", ORANGE)] {
+                    let fmt = egui::TextFormat::simple(display(FONT_TITLE), col);
+                    title_job.append(word, 0.0, fmt);
+                }
+                ui.label(title_job);
+            }
+
+            // Recessed #090909 tab-bar container (1px solid #2D2D2D) with #FF6A00 active indicator.
+            let ultra_compact = self.match_view && avail_w < 460.0;
+            ui.add_space(if ultra_compact {
+                4.0
+            } else if compact {
+                6.0
+            } else {
+                14.0
+            });
+            let tab_font = if ultra_compact {
+                semi(theme::FONT_META)
+            } else if compact {
+                semi(FONT_CONTROL)
+            } else {
+                semi(FONT_BODY)
+            };
+            let tab_w = if ultra_compact {
+                40.0
+            } else if compact {
+                50.0
+            } else {
+                66.0
+            };
+            let tab_h = 32.0;
+            let mut next_match_view: Option<bool> = None;
+            let tab_well = Frame::new()
+                .fill(WELL)
+                .stroke(Stroke::new(1.0, BORDER))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(3))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.horizontal(|ui| {
+                        for (label, is_match) in [("Setup", false), ("Match", true)] {
+                            let active = self.match_view == is_match;
+                            let (rect, resp) =
+                                ui.allocate_exact_size(vec2(tab_w, tab_h), Sense::click());
+                            let resp = resp
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(format!(
+                                    "Switch between Setup and Match view (M · {CMD_KEY_LABEL} +/- adjusts text size)"
+                                ));
+                            let p = ui.painter();
+                            let r = CornerRadius::same(6);
+                            if active {
+                                p.rect_filled(rect, r, ORANGE_BG);
+                                let bar = Rect::from_min_max(
+                                    egui::pos2(rect.left() + 6.0, rect.bottom() - 2.0),
+                                    egui::pos2(rect.right() - 6.0, rect.bottom()),
+                                );
+                                p.rect_filled(bar, CornerRadius::same(1), ORANGE);
+                            } else if resp.hovered() {
+                                p.rect_filled(rect, r, SURFACE_HI);
+                            }
+                            if resp.has_focus() {
+                                p.rect_stroke(
+                                    rect,
+                                    r,
+                                    Stroke::new(1.0, BORDER_HI),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                            let text_col = if active || resp.hovered() { INK } else { MUTED };
+                            p.text(
+                                rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                label,
+                                tab_font.clone(),
+                                text_col,
+                            );
+                            if resp.clicked() {
+                                clear_focus(ui, resp.id);
+                                next_match_view = Some(is_match);
+                            }
+                        }
+                    });
+                });
+            brand_right = tab_well.response.rect.right();
+            if let Some(enable) = next_match_view {
+                let ctx = ui.ctx().clone();
+                self.set_match_view(&ctx, enable);
             }
 
             if self.match_view {
-                ui.add_space(if compact { 6.0 } else { 14.0 });
+                ui.add_space(if ultra_compact {
+                    4.0
+                } else if compact {
+                    6.0
+                } else {
+                    12.0
+                });
                 let mut parts = vec![self.session.map().code().to_string()];
                 if !self.session.team().is_empty() {
                     let s = self.session.team().summary();
-                    parts.push(format!("{}H {}T {}D", s.healers, s.tanks, s.dps));
+                    if ultra_compact {
+                        parts.push(format!("{}/{}/{}", s.healers, s.tanks, s.dps));
+                    } else {
+                        parts.push(format!("{}H {}T {}D", s.healers, s.tanks, s.dps));
+                    }
                 }
                 let summary = parts.join(" · ");
                 let badge_resp = status_badge(ui, &summary, TEXT);
@@ -545,9 +645,11 @@ impl BlitzApp {
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = if compact || tight_setup { 4.0 } else { 6.0 };
+                ui.spacing_mut().item_spacing.x = if compact || tight_setup { 5.0 } else { 8.0 };
 
-                let on_top_label = if compact {
+                let on_top_label = if ultra_compact {
+                    "Pin"
+                } else if compact {
                     if self.on_top { "Pin: ON" } else { "Pin" }
                 } else if tight_setup {
                     if self.on_top { "Pin: ON" } else { "Pin: off" }
@@ -556,15 +658,25 @@ impl BlitzApp {
                 } else {
                     "On top: off"
                 };
-                let pin_min_w = if compact {
+                let pin_dot = if self.on_top { STATUS_GREEN } else { MUTED };
+                let pin_min_w = if ultra_compact {
+                    0.0
+                } else if compact {
                     38.0
                 } else if tight_setup {
                     54.0
                 } else {
                     92.0
                 };
-                let pin_resp = pill(ui, on_top_label, self.on_top, ACCENT, pin_min_w)
-                    .on_hover_text("Keep window above WoW (always on top)");
+                let pin_resp = ghost_dot_pill(
+                    ui,
+                    on_top_label,
+                    Some(pin_dot),
+                    self.on_top,
+                    ultra_compact || tight_setup,
+                    pin_min_w,
+                )
+                .on_hover_text("Keep window above WoW (always on top)");
                 leftmost_pill = leftmost_pill.min(pin_resp.rect.left());
                 if pin_resp.clicked() {
                     clear_focus(ui, pin_resp.id);
@@ -584,12 +696,14 @@ impl BlitzApp {
                 } else {
                     format!("Chat: {}", self.session.prefix().label())
                 };
-                let chat_min_w = if compact {
+                let chat_min_w = if ultra_compact {
+                    34.0
+                } else if compact {
                     36.0
                 } else if tight_setup {
                     38.0
                 } else {
-                    86.0
+                    82.0
                 };
                 let chat_resp = pill(
                     ui,
@@ -614,36 +728,8 @@ impl BlitzApp {
                     self.apply_session_effects(&ctx, eff);
                 }
 
-                let mv_label = if compact {
-                    "Edit"
-                } else if self.match_view {
-                    "Edit setup"
-                } else if tight_setup {
-                    "Match"
-                } else {
-                    "Match view"
-                };
-                let mv_min_w = if compact {
-                    40.0
-                } else if tight_setup {
-                    54.0
-                } else {
-                    92.0
-                };
-                let mv_resp = action_pill(ui, mv_label, true, mv_min_w).on_hover_text(format!(
-                    "Toggle compact match overlay (M · {CMD_KEY_LABEL} +/- adjusts text size)"
-                ));
-                leftmost_pill = leftmost_pill.min(mv_resp.rect.left());
-                if mv_resp.clicked() {
-                    clear_focus(ui, mv_resp.id);
-                    let ctx = ui.ctx().clone();
-                    self.set_match_view(&ctx, !self.match_view);
-                }
-
-                ui.add_space(if compact || tight_setup { 4.0 } else { 6.0 });
-                let (div, _) = ui.allocate_exact_size(vec2(1.0, 18.0), Sense::hover());
-                ui.painter().rect_filled(div, CornerRadius::ZERO, BORDER);
-                ui.add_space(if compact || tight_setup { 4.0 } else { 6.0 });
+                let (div, _) = ui.allocate_exact_size(vec2(1.0, 20.0), Sense::hover());
+                ui.painter().rect_filled(div, CornerRadius::ZERO, ROW_LINE);
 
                 let can_reset = self.session.can_reset_match();
                 let new_label = if compact || tight_setup {
@@ -651,7 +737,9 @@ impl BlitzApp {
                 } else {
                     "New match"
                 };
-                let new_min_w = if compact {
+                let new_min_w = if ultra_compact {
+                    36.0
+                } else if compact {
                     38.0
                 } else if tight_setup {
                     44.0
@@ -672,23 +760,6 @@ impl BlitzApp {
                 }
 
                 if !compact {
-                    let watch_on = self.clipboard.is_watch_enabled();
-                    let watch_lbl = if watch_on { "Watch: ON" } else { "Watch: off" };
-                    let w_resp = pill(
-                        ui,
-                        watch_lbl,
-                        watch_on,
-                        GREEN,
-                        if tight_setup { 72.0 } else { 82.0 },
-                    )
-                    .on_hover_text("Auto-import NBC1 comp strings copied from NemBlitzBridge in WoW");
-                    leftmost_pill = leftmost_pill.min(w_resp.rect.left());
-                    if w_resp.clicked() {
-                        clear_focus(ui, w_resp.id);
-                        self.clipboard.set_watch_enabled(!watch_on);
-                        self.save_prefs();
-                    }
-
                     let paste_lbl = if tight_setup { "Paste" } else { "Paste comp" };
                     let paste_resp = action_pill(
                         ui,
@@ -703,6 +774,28 @@ impl BlitzApp {
                     if paste_resp.clicked() {
                         clear_focus(ui, paste_resp.id);
                         self.try_import_clipboard_manual();
+                    }
+
+                    let (div2, _) = ui.allocate_exact_size(vec2(1.0, 20.0), Sense::hover());
+                    ui.painter().rect_filled(div2, CornerRadius::ZERO, ROW_LINE);
+
+                    let watch_on = self.clipboard.is_watch_enabled();
+                    let watch_lbl = if watch_on { "Watch: ON" } else { "Watch: off" };
+                    let watch_dot = if watch_on { STATUS_GREEN } else { MUTED };
+                    let w_resp = ghost_dot_pill(
+                        ui,
+                        watch_lbl,
+                        Some(watch_dot),
+                        watch_on,
+                        tight_setup,
+                        if tight_setup { 72.0 } else { 88.0 },
+                    )
+                    .on_hover_text("Auto-import NBC1 comp strings copied from NemBlitzBridge in WoW");
+                    leftmost_pill = leftmost_pill.min(w_resp.rect.left());
+                    if w_resp.clicked() {
+                        clear_focus(ui, w_resp.id);
+                        self.clipboard.set_watch_enabled(!watch_on);
+                        self.save_prefs();
                     }
 
                     if !self.match_view {
@@ -885,11 +978,11 @@ impl BlitzApp {
         }
 
         let top_resp = egui::Panel::top("top")
-            .exact_size(52.0)
+            .exact_size(TOP_BAR_HEIGHT)
             .frame(
                 Frame::new()
-                    .fill(BG_SIDE)
-                    .inner_margin(Margin::symmetric(14, 8)),
+                    .fill(RAIL)
+                    .inner_margin(Margin::symmetric(16, 6)),
             )
             .show(ui, |ui| self.top_bar(ui));
         let r = top_resp.response.rect;
@@ -906,7 +999,7 @@ impl BlitzApp {
             let upd_resp = egui::Panel::top("update_drawer")
                 .frame(
                     Frame::new()
-                        .fill(BG_SIDE)
+                        .fill(RAIL)
                         .inner_margin(Margin::symmetric(14, 6)),
                 )
                 .show(ui, |ui| self.update_drawer(ui));
@@ -926,7 +1019,7 @@ impl BlitzApp {
             let drawer_resp = egui::Panel::top("bridge_drawer")
                 .frame(
                     Frame::new()
-                        .fill(BG_SIDE)
+                        .fill(RAIL)
                         .inner_margin(Margin::symmetric(14, 6)),
                 )
                 .show(ui, |ui| self.bridge_drawer(ui));
@@ -942,56 +1035,62 @@ impl BlitzApp {
         }
 
         if !self.match_view {
-            let maps_resp = egui::Panel::left("maps")
+            let narrow_setup = ui.available_width() < 1060.0;
+            let panel_pad = if narrow_setup { 12 } else { 16 };
+            let _maps_resp = egui::Panel::left("maps")
                 .exact_size(232.0)
                 .resizable(false)
-                .frame(
-                    Frame::new()
-                        .fill(BG_SIDE)
-                        .inner_margin(Margin::symmetric(12, 10)),
-                )
+                .frame(Frame::new().fill(BG).inner_margin(Margin {
+                    left: 12,
+                    right: 6,
+                    top: 12,
+                    bottom: 12,
+                }))
                 .show(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("map_scroll")
-                        .auto_shrink([false, false])
+                    Frame::new()
+                        .fill(RAIL)
+                        .stroke(Stroke::new(1.0, BORDER))
+                        .corner_radius(CornerRadius::same(PANEL_RADIUS))
+                        .inner_margin(Margin::same(12))
                         .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 6.0;
-                            self.map_list(ui);
+                            egui::ScrollArea::vertical()
+                                .id_salt("map_scroll")
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.y = 6.0;
+                                    self.map_list(ui);
+                                });
                         });
                 });
-            let mr = maps_resp.response.rect;
-            ui.painter().line_segment(
-                [
-                    egui::pos2(mr.right() - 0.5, mr.top()),
-                    egui::pos2(mr.right() - 0.5, mr.bottom()),
-                ],
-                Stroke::new(1.0, BORDER),
-            );
 
-            let team_w = if ui.available_width() < 860.0 {
-                384.0
-            } else {
-                420.0
-            };
+            let team_w = if narrow_setup { 434.0 } else { 496.0 };
             let mut team_sa_metrics: Option<(Vec2, Vec2)> = None;
             let team_resp = egui::Panel::left("team")
                 .exact_size(team_w)
                 .resizable(false)
-                .frame(
-                    Frame::new()
-                        .fill(BG)
-                        .inner_margin(Margin::symmetric(14, 10)),
-                )
+                .frame(Frame::new().fill(BG).inner_margin(Margin {
+                    left: 6,
+                    right: 6,
+                    top: 12,
+                    bottom: 12,
+                }))
                 .show(ui, |ui| {
-                    let panel_h = ui.available_height();
-                    let sa_out = egui::ScrollArea::vertical()
-                        .id_salt("team_scroll")
-                        .auto_shrink([false, false])
+                    Frame::new()
+                        .fill(SURFACE)
+                        .stroke(Stroke::new(1.0, BORDER))
+                        .corner_radius(CornerRadius::same(PANEL_RADIUS))
+                        .inner_margin(Margin::same(panel_pad))
                         .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 5.0;
-                            self.team_builder(ui, panel_h);
+                            let panel_h = ui.available_height();
+                            let sa_out = egui::ScrollArea::vertical()
+                                .id_salt("team_scroll")
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.y = 5.0;
+                                    self.team_builder(ui, panel_h);
+                                });
+                            team_sa_metrics = Some((sa_out.content_size, sa_out.inner_rect.size()));
                         });
-                    team_sa_metrics = Some((sa_out.content_size, sa_out.inner_rect.size()));
                 });
             let tr = team_resp.response.rect;
             #[cfg(test)]
@@ -1002,23 +1101,30 @@ impl BlitzApp {
                     self.metrics.setup_team_viewport_size = Some(viewport_sz);
                 }
             }
-            let _ = team_sa_metrics;
-            ui.painter().line_segment(
-                [
-                    egui::pos2(tr.right() - 0.5, tr.top()),
-                    egui::pos2(tr.right() - 0.5, tr.bottom()),
-                ],
-                Stroke::new(1.0, BORDER),
-            );
+            let _ = (tr, team_sa_metrics);
         }
 
+        let central_outer = if self.match_view {
+            Margin::same(10)
+        } else {
+            Margin {
+                left: 6,
+                right: 12,
+                top: 12,
+                bottom: 12,
+            }
+        };
+        let central_inner = if self.match_view { 12 } else { 16 };
         let central_resp = egui::CentralPanel::default()
-            .frame(
+            .frame(Frame::new().fill(BG).inner_margin(central_outer))
+            .show(ui, |ui| {
                 Frame::new()
-                    .fill(BG)
-                    .inner_margin(Margin::symmetric(16, 10)),
-            )
-            .show(ui, |ui| self.strategy(ui));
+                    .fill(SURFACE)
+                    .stroke(Stroke::new(1.0, BORDER))
+                    .corner_radius(CornerRadius::same(PANEL_RADIUS))
+                    .inner_margin(Margin::same(central_inner))
+                    .show(ui, |ui| self.strategy(ui));
+            });
 
         (
             update_drawer_rect,
@@ -1712,6 +1818,153 @@ mod tests {
         assert!(
             gap >= 8.0,
             "top bar pills collided at 960px (gap={gap:.1}px)"
+        );
+    }
+
+    #[test]
+    fn match_view_top_bar_has_no_overlap_across_narrow_mid_and_wide_widths() {
+        for map in [Map::Dwg, Map::Eots] {
+            for prefix in [Prefix::Bg, Prefix::None] {
+                for on_top in [false, true] {
+                    let (ctx, mut app) = test_app(map, Side::Alliance);
+                    theme::install(&ctx);
+                    app.match_view = true;
+                    app.on_top = on_top;
+                    while app.session.prefix() != prefix {
+                        let _ = app.session.cycle_prefix(true);
+                    }
+
+                    for width in [
+                        420.0, 520.0, 720.0, 748.0, 800.0, 900.0, 950.0, 960.0, 1000.0, 1200.0,
+                    ] {
+                        let _ = run_setup_frame(&ctx, &mut app, vec2(width, 620.0));
+                        let gap = app
+                            .metrics
+                            .top_bar_gap
+                            .expect("match view top bar should record gap");
+                        assert!(
+                            gap >= 4.0,
+                            "Match view top bar overlapped at width {width}px ({map:?}, {prefix:?}, on_top={on_top}, gap = {gap:.1}px)"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn setup_view_spec_names_and_x2_counts_do_not_truncate_at_960_and_1180() {
+        for size in [SETUP_MIN_SIZE, vec2(1180.0, 760.0)] {
+            let (ctx, mut app) = test_app(Map::Eots, Side::Alliance);
+            theme::install(&ctx);
+            // Populate worst-case long spec names & x2 duplicates (Guardian Druid, Shadow Priest, Outlaw Rogue, Devourer DH).
+            let mut team = Team::new();
+            for id in [8u8, 8, 5, 5, 27, 27, 30, 32] {
+                team.add(id);
+            }
+            app.session = MatchSession::new(
+                Map::Eots,
+                Side::Alliance,
+                team,
+                Prefix::Bg,
+                None,
+                Vec::new(),
+            );
+            let _ = run_setup_frame(&ctx, &mut app, size);
+            assert!(
+                app.metrics.setup_truncated_labels.is_empty(),
+                "Truncated labels at {}x{}: {:?}",
+                size.x,
+                size.y,
+                app.metrics.setup_truncated_labels
+            );
+        }
+    }
+
+    #[test]
+    fn production_ui_typography_enforces_12px_floor_and_five_step_scale() {
+        let files: &[(&str, &str)] = &[
+            ("src/theme.rs", include_str!("../theme.rs")),
+            ("src/ui/mod.rs", include_str!("mod.rs")),
+            ("src/ui/setup.rs", include_str!("setup.rs")),
+            ("src/ui/strategy.rs", include_str!("strategy.rs")),
+            ("src/ui/widgets.rs", include_str!("widgets.rs")),
+            ("src/ui/drawers.rs", include_str!("drawers.rs")),
+        ];
+        const CALLERS: &[&str] = &[
+            "font(",
+            "font_bold(",
+            "body(",
+            "semi(",
+            "display(",
+            "mono(",
+            "monob(",
+            "FontId::new(",
+        ];
+        const ALLOWED: &[f32] = &[12.0, 13.0, 14.0, 16.0, 20.0];
+
+        let mut violations = Vec::new();
+        for &(name, src) in files {
+            let prod = production_slice(src);
+            for caller in CALLERS {
+                let mut search_from = 0usize;
+                while let Some(pos) = prod[search_from..].find(caller) {
+                    let abs_pos = search_from + pos;
+                    let line_start = prod[..abs_pos].rfind('\n').map_or(0, |i| i + 1);
+                    let line_prefix = prod[line_start..abs_pos].trim_start();
+                    if line_prefix.starts_with("//") {
+                        search_from = abs_pos + caller.len();
+                        continue;
+                    }
+                    let arg_start = abs_pos + caller.len();
+                    let mut depth = 1usize;
+                    let mut arg_end = arg_start;
+                    for (off, ch) in prod[arg_start..].char_indices() {
+                        match ch {
+                            '(' => depth += 1,
+                            ')' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    arg_end = arg_start + off;
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    let arg_slice = &prod[arg_start..arg_end];
+                    let bytes = arg_slice.as_bytes();
+                    let mut i = 0usize;
+                    while i < bytes.len() {
+                        if bytes[i].is_ascii_digit() {
+                            let num_start = i;
+                            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.')
+                            {
+                                i += 1;
+                            }
+                            let tok = &arg_slice[num_start..i];
+                            if tok.contains('.')
+                                && let Ok(size) = tok.parse::<f32>()
+                                && (size < 12.0 || !ALLOWED.contains(&size))
+                            {
+                                let line_no =
+                                    prod[..abs_pos].bytes().filter(|&b| b == b'\n').count() + 1;
+                                violations.push(format!(
+                                    "{name}:{line_no}: {caller}{arg_slice}) contains {tok} violating 12/13/14/16/20px scale"
+                                ));
+                            }
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    search_from = arg_start;
+                }
+            }
+        }
+        assert!(
+            violations.is_empty(),
+            "Found sub-12px or off-scale font literals:\n{}",
+            violations.join("\n")
         );
     }
 

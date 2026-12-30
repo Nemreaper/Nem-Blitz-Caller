@@ -1,4 +1,4 @@
-//! Colors and global egui style.
+//! Colors, typography, and global egui style (Nem Desktop Suite — Nem-Obsidian standard).
 
 use std::sync::Arc;
 
@@ -9,26 +9,80 @@ use eframe::egui::{
 
 use crate::specs::Class;
 
-pub const BG: Color32 = Color32::from_rgb(0x0D, 0x10, 0x14);
-pub const BG_SIDE: Color32 = Color32::from_rgb(0x09, 0x0B, 0x0E);
-pub const CARD: Color32 = Color32::from_rgb(0x16, 0x1B, 0x22);
-pub const CARD_HOVER: Color32 = Color32::from_rgb(0x1F, 0x26, 0x30);
-pub const CARD_DONE: Color32 = Color32::from_rgb(0x11, 0x15, 0x1A);
-pub const BORDER: Color32 = Color32::from_rgb(0x2A, 0x32, 0x3D);
-pub const TEXT: Color32 = Color32::from_rgb(0xE2, 0xE7, 0xEE);
-pub const TEXT_WEAK: Color32 = Color32::from_rgb(0x98, 0xA2, 0xB2);
-/// WCAG AA (>= 4.7:1) on CARD (#161B22) for dimmed prefixes and copied tags.
-pub const TEXT_DIM: Color32 = Color32::from_rgb(0x7E, 0x89, 0x99);
-/// Nem Ember Orange brand accent.
-pub const ACCENT: Color32 = Color32::from_rgb(0xFF, 0x6A, 0x00);
-pub const ACCENT_DIM: Color32 = Color32::from_rgb(0x6B, 0x2F, 0x08);
+// Canonical Nem-Obsidian Neutral Surface Ladder (zero blue-grey drift).
+/// Deepest inset wells, recessed tab-bar wells, progress tracks (`#090909`).
+pub const WELL: Color32 = Color32::from_rgb(0x09, 0x09, 0x09);
+/// Main window canvas (`#0D0D0D`).
+pub const BG: Color32 = Color32::from_rgb(0x0D, 0x0D, 0x0D);
+/// Top navigation bar and fixed side rails (`#111111`).
+pub const RAIL: Color32 = Color32::from_rgb(0x11, 0x11, 0x11);
+/// Primary cards and content panes (`#161616`).
+pub const SURFACE: Color32 = Color32::from_rgb(0x16, 0x16, 0x16);
+/// Elevated inner cards, interactive buttons, popovers (`#1E1E1E`).
+pub const SURFACE2: Color32 = Color32::from_rgb(0x1E, 0x1E, 0x1E);
+/// Hover fill for buttons and selectable rows (`#262626`).
+pub const SURFACE_HI: Color32 = Color32::from_rgb(0x26, 0x26, 0x26);
+/// Hairline row separators and section dividers (`#222222`).
+pub const ROW_LINE: Color32 = Color32::from_rgb(0x22, 0x22, 0x22);
+/// Panel and card borders (`#2D2D2D`).
+pub const BORDER: Color32 = Color32::from_rgb(0x2D, 0x2D, 0x2D);
+/// Control/input borders and focused containers (`#424242`).
+pub const BORDER_HI: Color32 = Color32::from_rgb(0x42, 0x42, 0x42);
+
+/// Primary text (`>= 15.5:1` on `SURFACE`, `#F3F3F3`).
+pub const INK: Color32 = Color32::from_rgb(0xF3, 0xF3, 0xF3);
+/// Secondary body copy (`>= 10.5:1` on `SURFACE`, `#C8C8C8`).
+pub const INK2: Color32 = Color32::from_rgb(0xC8, 0xC8, 0xC8);
+/// Labels & metadata (`>= 6.3:1` WCAG AA+ on `SURFACE`, `#9E9E9E`).
+pub const MUTED: Color32 = Color32::from_rgb(0x9E, 0x9E, 0x9E);
+
+/// Active focal point & primary CTA (`#FF6A00`).
+pub const ORANGE: Color32 = Color32::from_rgb(0xFF, 0x6A, 0x00);
+/// Secondary warm highlight, passive status text, sub-accent (`#E09548`).
+#[allow(dead_code)]
+pub const BRONZE: Color32 = Color32::from_rgb(0xE0, 0x95, 0x48);
+/// Subtle 12% ember tint for active rows/tabs (`#261810`).
+pub const ORANGE_BG: Color32 = Color32::from_rgb(0x26, 0x18, 0x10);
+/// High-contrast warm ember text on `ORANGE_BG` (`#FFB273`).
+pub const ORANGE_TEXT: Color32 = Color32::from_rgb(0xFF, 0xB2, 0x73);
+/// Gold status dot for pending/warning utility badges (`#F5B841`).
+pub const GOLD: Color32 = Color32::from_rgb(0xF5, 0xB8, 0x41);
+/// Emerald status dot for active utility indicators (`#38D399`).
+pub const STATUS_GREEN: Color32 = Color32::from_rgb(0x38, 0xD3, 0x99);
+
+// Suite-aligned aliases for existing UI call sites.
+pub const BG_SIDE: Color32 = WELL;
+pub const CARD: Color32 = SURFACE;
+pub const CARD_HOVER: Color32 = SURFACE_HI;
+pub const CARD_DONE: Color32 = RAIL;
+pub const TEXT: Color32 = INK;
+pub const TEXT_WEAK: Color32 = INK2;
+pub const TEXT_DIM: Color32 = MUTED;
+pub const ACCENT: Color32 = ORANGE;
+pub const ACCENT_DIM: Color32 = ORANGE_BG;
+
+// Protected semantic, role, and faction colors (kept vibrant on obsidian).
 pub const GREEN: Color32 = Color32::from_rgb(0x5C, 0xC9, 0x7B);
 pub const ROLE_HEALER: Color32 = Color32::from_rgb(0x6E, 0xE7, 0x94);
 pub const ROLE_TANK: Color32 = Color32::from_rgb(0x7C, 0xC4, 0xFA);
 pub const ALLIANCE: Color32 = Color32::from_rgb(0x3B, 0x7B, 0xD9);
 pub const HORDE: Color32 = Color32::from_rgb(0xC9, 0x3A, 0x2F);
 
+/// Canonical top-bar chrome height (`52px`).
+pub const TOP_BAR_HEIGHT: f32 = 52.0;
+/// Canonical top-left app icon size (`28×28px`).
+pub const TOP_BAR_ICON_SIZE: f32 = 28.0;
+
+// 5-Step Typography Scale (`12px` minimum).
+pub const FONT_META: f32 = 12.0;
+pub const FONT_CONTROL: f32 = 13.0;
+pub const FONT_BODY: f32 = 14.0;
+pub const FONT_TITLE: f32 = 16.0;
+pub const FONT_HERO: f32 = 20.0;
+
 pub const RADIUS: u8 = 6;
+pub const CARD_RADIUS: u8 = 8;
+pub const PANEL_RADIUS: u8 = 10;
 
 pub fn class_color(c: Class) -> Color32 {
     let [r, g, b] = c.rgb();
@@ -52,104 +106,215 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
 }
 
-/// Dark or light text, whichever reads better on `bg`.
+/// Dark (`#0B0B0B`) or light text, whichever reads better on `bg`.
 pub fn text_on(bg: Color32) -> Color32 {
     let lum = 0.2126 * bg.r() as f32 + 0.7152 * bg.g() as f32 + 0.0722 * bg.b() as f32;
     if lum > 120.0 {
-        Color32::from_rgb(0x0E, 0x10, 0x13)
+        Color32::from_rgb(0x0B, 0x0B, 0x0B)
     } else {
         Color32::WHITE
     }
 }
 
-pub fn font(size: f32) -> FontId {
+pub fn body(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
 }
 
+pub fn semi(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("semi".into()))
+}
+
+pub fn display(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("display".into()))
+}
+
+pub fn mono(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Monospace)
+}
+
+pub fn monob(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("monob".into()))
+}
+
+pub fn font(size: f32) -> FontId {
+    body(size)
+}
+
 pub fn font_bold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("bold".into()))
+    semi(size)
 }
 
-fn load_first_font(paths: &[&str]) -> Option<Vec<u8>> {
-    paths.iter().find_map(|p| std::fs::read(p).ok())
+/// A font that ships with Windows, read from `%WINDIR%\Fonts`. Nothing is bundled or copied.
+#[cfg(windows)]
+fn system_font(file: &str, weight: Option<f32>) -> Option<FontData> {
+    let root = std::env::var_os("WINDIR")?;
+    let bytes = std::fs::read(std::path::Path::new(&root).join("Fonts").join(file)).ok()?;
+    let mut data = FontData::from_owned(bytes);
+    if let Some(w) = weight {
+        data.tweak.coords = egui::epaint::text::VariationCoords::new([(b"wght", w)]);
+    }
+    Some(data)
 }
 
-fn load_system_fonts(ctx: &egui::Context) {
-    let mut defs = FontDefinitions::default();
-    let (regular_candidates, bold_candidates) = crate::platform::system_font_candidates();
-    if let Some(bytes) = load_first_font(regular_candidates) {
-        defs.font_data
-            .insert("sys_regular".into(), Arc::new(FontData::from_owned(bytes)));
-        if let Some(fam) = defs.families.get_mut(&FontFamily::Proportional) {
-            fam.insert(0, "sys_regular".into());
+#[cfg(not(windows))]
+fn system_font(_file: &str, _weight: Option<f32>) -> Option<FontData> {
+    None
+}
+
+/// Installs the Nem Desktop Suite font chain (`Segoe UI` 400, `Segoe UI Semibold` 600,
+/// `Bahnschrift Bold` 700, `Cascadia Mono` 400/700, with bundled SIL OFL 1.1 `Barlow` and
+/// `IBM Plex Mono` fallbacks).
+fn load_suite_fonts(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+    let bundled: [(&str, &'static [u8]); 5] = [
+        (
+            "barlow",
+            include_bytes!("../assets/fonts/Barlow-Medium.ttf"),
+        ),
+        (
+            "barlow-semi",
+            include_bytes!("../assets/fonts/Barlow-SemiBold.ttf"),
+        ),
+        (
+            "barlow-bold",
+            include_bytes!("../assets/fonts/BarlowSemiCondensed-Bold.ttf"),
+        ),
+        (
+            "plex",
+            include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf"),
+        ),
+        (
+            "plex-bold",
+            include_bytes!("../assets/fonts/IBMPlexMono-SemiBold.ttf"),
+        ),
+    ];
+    for (name, bytes) in bundled {
+        fonts
+            .font_data
+            .insert(name.into(), Arc::new(FontData::from_static(bytes)));
+    }
+    let families = [
+        (
+            FontFamily::Proportional,
+            "segoeui.ttf",
+            None,
+            "barlow",
+            "plex",
+        ),
+        (
+            FontFamily::Name("semi".into()),
+            "seguisb.ttf",
+            None,
+            "barlow-semi",
+            "plex",
+        ),
+        (
+            FontFamily::Name("display".into()),
+            "bahnschrift.ttf",
+            Some(700.0),
+            "barlow-bold",
+            "plex",
+        ),
+        (
+            FontFamily::Monospace,
+            "CascadiaMono.ttf",
+            Some(400.0),
+            "plex",
+            "barlow",
+        ),
+        (
+            FontFamily::Name("monob".into()),
+            "CascadiaMono.ttf",
+            Some(700.0),
+            "plex-bold",
+            "barlow",
+        ),
+    ];
+    // Symbol fallbacks so UI glyphs never render as missing boxes on Windows.
+    let mut symbol_fallbacks: Vec<String> = Vec::new();
+    for (name, file) in [
+        ("system-sym-mono", "CascadiaMono.ttf"),
+        ("system-sym-ui", "seguisym.ttf"),
+    ] {
+        if let Some(data) = system_font(file, None) {
+            fonts.font_data.insert(name.into(), Arc::new(data));
+            symbol_fallbacks.push(name.into());
         }
     }
-    let mut bold_chain = Vec::new();
-    if let Some(bytes) = load_first_font(bold_candidates) {
-        defs.font_data
-            .insert("sys_semibold".into(), Arc::new(FontData::from_owned(bytes)));
-        bold_chain.push("sys_semibold".into());
+    for (i, (family, file, weight, fallback, last)) in families.into_iter().enumerate() {
+        let mut chain = vec![fallback.to_string(), last.to_string()];
+        if let Some(data) = system_font(file, weight) {
+            let name = format!("system-{i}");
+            fonts.font_data.insert(name.clone(), Arc::new(data));
+            chain.insert(0, name);
+        }
+        for sym in &symbol_fallbacks {
+            if !chain.contains(sym) {
+                chain.push(sym.clone());
+            }
+        }
+        fonts.families.insert(family, chain);
     }
-    if let Some(prop) = defs.families.get(&FontFamily::Proportional) {
-        bold_chain.extend(prop.iter().cloned());
-    }
-    defs.families
-        .insert(FontFamily::Name("bold".into()), bold_chain);
-    ctx.set_fonts(defs);
+    ctx.set_fonts(fonts);
 }
 
 pub fn install(ctx: &egui::Context) {
-    load_system_fonts(ctx);
+    load_suite_fonts(ctx);
     // Disable egui's built-in Ctrl+/- zoom so our clamped handler is the single source of truth.
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
     ctx.set_theme(Theme::Dark);
     ctx.style_mut_of(Theme::Dark, |style| {
         use TextStyle::*;
         style.text_styles = [
-            (Heading, font(20.0)),
-            (Body, font(14.5)),
-            (Button, font(14.5)),
-            (Small, font(11.5)),
-            (Monospace, FontId::new(13.0, FontFamily::Monospace)),
+            (Heading, display(FONT_HERO)),
+            (Body, body(FONT_BODY)),
+            (Button, semi(FONT_CONTROL)),
+            (Small, body(FONT_META)),
+            (Monospace, mono(FONT_CONTROL)),
         ]
         .into();
         style.spacing.item_spacing = egui::vec2(8.0, 6.0);
         style.spacing.button_padding = egui::vec2(10.0, 5.0);
         style.spacing.interact_size.y = 26.0;
         let mut scroll = egui::style::ScrollStyle::solid();
-        scroll.bar_width = 7.0;
+        scroll.bar_width = 6.0;
         scroll.bar_inner_margin = 4.0;
         scroll.bar_outer_margin = 2.0;
-        scroll.dormant_handle_opacity = 1.0;
-        scroll.active_handle_opacity = 1.0;
+        scroll.dormant_handle_opacity = 0.45;
+        scroll.active_handle_opacity = 0.85;
         style.spacing.scroll = scroll;
         style.animation_time = 0.0;
 
         let v = &mut style.visuals;
         v.panel_fill = BG;
-        v.window_fill = BG;
-        v.extreme_bg_color = BG_SIDE;
-        v.faint_bg_color = CARD;
+        v.window_fill = SURFACE2;
+        v.window_stroke = Stroke::new(1.0, BORDER_HI);
+        v.extreme_bg_color = WELL;
+        v.faint_bg_color = SURFACE;
         v.override_text_color = None;
-        v.selection.bg_fill = ACCENT_DIM;
-        v.selection.stroke = Stroke::new(1.0, ACCENT);
+        v.selection.bg_fill = ORANGE_BG;
+        v.selection.stroke = Stroke::new(1.0, ORANGE);
         let r = CornerRadius::same(RADIUS);
         let w = &mut v.widgets;
         w.noninteractive.bg_fill = BG;
         w.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-        w.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
-        w.inactive.bg_fill = Color32::from_rgb(0x3E, 0x49, 0x5B);
-        w.inactive.weak_bg_fill = CARD;
+        w.noninteractive.fg_stroke = Stroke::new(1.0, INK);
+        w.inactive.bg_fill = SURFACE2;
+        w.inactive.weak_bg_fill = SURFACE2;
         w.inactive.bg_stroke = Stroke::new(1.0, BORDER);
-        w.inactive.fg_stroke = Stroke::new(1.0, TEXT);
-        w.hovered.bg_fill = Color32::from_rgb(0x5A, 0x68, 0x80);
-        w.hovered.weak_bg_fill = CARD_HOVER;
-        w.hovered.bg_stroke = Stroke::new(1.0, ACCENT_DIM);
-        w.hovered.fg_stroke = Stroke::new(1.0, TEXT);
-        w.active.bg_fill = ACCENT_DIM;
-        w.active.weak_bg_fill = ACCENT_DIM;
-        w.active.bg_stroke = Stroke::new(1.0, ACCENT);
-        w.active.fg_stroke = Stroke::new(1.0, TEXT);
+        w.inactive.fg_stroke = Stroke::new(1.0, INK);
+        w.hovered.bg_fill = SURFACE_HI;
+        w.hovered.weak_bg_fill = SURFACE_HI;
+        w.hovered.bg_stroke = Stroke::new(1.0, BORDER_HI);
+        w.hovered.fg_stroke = Stroke::new(1.0, INK);
+        w.active.bg_fill = ORANGE_BG;
+        w.active.weak_bg_fill = ORANGE_BG;
+        w.active.bg_stroke = Stroke::new(1.0, ORANGE);
+        w.active.fg_stroke = Stroke::new(1.0, INK);
+        w.open.bg_fill = SURFACE2;
+        w.open.weak_bg_fill = SURFACE2;
+        w.open.bg_stroke = Stroke::new(1.0, BORDER_HI);
+        w.open.fg_stroke = Stroke::new(1.0, INK);
         for x in [
             &mut w.noninteractive,
             &mut w.inactive,
@@ -190,21 +355,62 @@ mod tests {
     }
 
     #[test]
-    fn palette_text_and_semantic_tokens_meet_wcag_contrast_thresholds() {
-        for surface in [BG, BG_SIDE, CARD, CARD_HOVER, CARD_DONE] {
-            let ratio = contrast_ratio(TEXT, surface);
-            assert!(
-                ratio >= 7.0,
-                "TEXT contrast on {surface:?} dropped to {ratio:.2}"
+    fn canonical_nem_obsidian_surface_ladder_has_zero_blue_drift() {
+        assert_eq!(WELL, Color32::from_rgb(9, 9, 9));
+        assert_eq!(BG, Color32::from_rgb(13, 13, 13));
+        assert_eq!(RAIL, Color32::from_rgb(17, 17, 17));
+        assert_eq!(SURFACE, Color32::from_rgb(22, 22, 22));
+        assert_eq!(SURFACE2, Color32::from_rgb(30, 30, 30));
+        assert_eq!(SURFACE_HI, Color32::from_rgb(38, 38, 38));
+        assert_eq!(ROW_LINE, Color32::from_rgb(34, 34, 34));
+        assert_eq!(BORDER, Color32::from_rgb(45, 45, 45));
+        assert_eq!(BORDER_HI, Color32::from_rgb(66, 66, 66));
+        assert_eq!(INK, Color32::from_rgb(243, 243, 243));
+        assert_eq!(INK2, Color32::from_rgb(200, 200, 200));
+        assert_eq!(MUTED, Color32::from_rgb(158, 158, 158));
+        assert_eq!(ORANGE, Color32::from_rgb(255, 106, 0));
+        assert_eq!(BRONZE, Color32::from_rgb(224, 149, 72));
+        assert_eq!(ORANGE_BG, Color32::from_rgb(38, 24, 16));
+
+        // Every neutral surface, border, and ink token must have R == G == B (zero cool-blue drift).
+        for neutral in [
+            WELL, BG, RAIL, SURFACE, SURFACE2, SURFACE_HI, ROW_LINE, BORDER, BORDER_HI, INK, INK2,
+            MUTED, BG_SIDE, CARD, CARD_HOVER, CARD_DONE, TEXT, TEXT_WEAK, TEXT_DIM,
+        ] {
+            assert_eq!(
+                (neutral.r(), neutral.g(), neutral.b()),
+                (neutral.r(), neutral.r(), neutral.r()),
+                "neutral token {neutral:?} has non-neutral chroma drift"
             );
         }
-        assert!(contrast_ratio(TEXT_WEAK, CARD) >= 4.5);
-        assert!(contrast_ratio(TEXT_WEAK, BG) >= 4.5);
-        // TEXT_DIM explicitly documents WCAG AA (>= 4.7:1) on CARD (#161B22).
-        let dim_on_card = contrast_ratio(TEXT_DIM, CARD);
+    }
+
+    #[test]
+    fn top_bar_and_five_step_typography_constants_match_suite_benchmark() {
+        assert_eq!(TOP_BAR_HEIGHT, 52.0);
+        assert_eq!(TOP_BAR_ICON_SIZE, 28.0);
+        assert_eq!(FONT_META, 12.0);
+        assert_eq!(FONT_CONTROL, 13.0);
+        assert_eq!(FONT_BODY, 14.0);
+        assert_eq!(FONT_TITLE, 16.0);
+        assert_eq!(FONT_HERO, 20.0);
+    }
+
+    #[test]
+    fn palette_text_and_semantic_tokens_meet_wcag_contrast_thresholds() {
+        for surface in [WELL, BG, RAIL, SURFACE, SURFACE2, SURFACE_HI] {
+            let ratio = contrast_ratio(INK, surface);
+            assert!(
+                ratio >= 11.0,
+                "INK contrast on {surface:?} dropped to {ratio:.2}"
+            );
+        }
+        assert!(contrast_ratio(INK, SURFACE) >= 15.5);
+        assert!(contrast_ratio(INK2, SURFACE) >= 10.5);
+        let muted_on_surface = contrast_ratio(MUTED, SURFACE);
         assert!(
-            dim_on_card >= 4.7,
-            "TEXT_DIM on CARD contrast was {dim_on_card:.2}, expected >= 4.7"
+            muted_on_surface >= 6.3,
+            "MUTED on SURFACE contrast was {muted_on_surface:.2}, expected >= 6.3"
         );
         for token in [ACCENT, GREEN, ROLE_HEALER, ROLE_TANK] {
             assert!(
@@ -249,7 +455,8 @@ mod tests {
             Color32::from_rgb(128, 128, 128)
         );
 
-        assert_eq!(text_on(Color32::WHITE), Color32::from_rgb(0x0E, 0x10, 0x13));
+        assert_eq!(text_on(Color32::WHITE), Color32::from_rgb(0x0B, 0x0B, 0x0B));
+        assert_eq!(text_on(ACCENT), Color32::from_rgb(0x0B, 0x0B, 0x0B));
         assert_eq!(text_on(Color32::BLACK), Color32::WHITE);
         assert_eq!(text_on(BG), Color32::WHITE);
 
@@ -273,7 +480,7 @@ mod tests {
     }
 
     #[test]
-    fn install_sets_dark_theme_visuals_fonts_and_disables_keyboard_zoom() {
+    fn install_sets_nem_obsidian_visuals_neutral_buttons_and_suite_font_chain() {
         let ctx = egui::Context::default();
         install(&ctx);
 
@@ -282,29 +489,57 @@ mod tests {
         let style = ctx.style_of(Theme::Dark);
         assert_eq!(style.animation_time, 0.0);
         assert_eq!(style.visuals.panel_fill, BG);
-        assert_eq!(style.visuals.window_fill, BG);
-        assert_eq!(style.visuals.extreme_bg_color, BG_SIDE);
-        assert_eq!(style.visuals.faint_bg_color, CARD);
-        assert_eq!(style.visuals.selection.bg_fill, ACCENT_DIM);
+        assert_eq!(style.visuals.window_fill, SURFACE2);
+        assert_eq!(style.visuals.extreme_bg_color, WELL);
+        assert_eq!(style.visuals.faint_bg_color, SURFACE);
+        assert_eq!(style.visuals.selection.bg_fill, ORANGE_BG);
         assert_eq!(
             style.visuals.widgets.inactive.corner_radius,
             CornerRadius::same(RADIUS)
         );
 
+        // Neutral obsidian buttons — strictly zero legacy blue-grey (#3E495B / #5A6880) fills.
+        let legacy_inactive = Color32::from_rgb(0x3E, 0x49, 0x5B);
+        let legacy_hovered = Color32::from_rgb(0x5A, 0x68, 0x80);
+        assert_eq!(style.visuals.widgets.inactive.bg_fill, SURFACE2);
+        assert_eq!(style.visuals.widgets.inactive.weak_bg_fill, SURFACE2);
+        assert_ne!(style.visuals.widgets.inactive.bg_fill, legacy_inactive);
+        assert_eq!(style.visuals.widgets.hovered.bg_fill, SURFACE_HI);
+        assert_eq!(style.visuals.widgets.hovered.weak_bg_fill, SURFACE_HI);
+        assert_ne!(style.visuals.widgets.hovered.bg_fill, legacy_hovered);
+
+        // 5-step typography scale and suite font families.
         assert_eq!(
             style.text_styles.get(&TextStyle::Heading),
-            Some(&font(20.0))
+            Some(&display(FONT_HERO))
         );
-        assert_eq!(style.text_styles.get(&TextStyle::Body), Some(&font(14.5)));
-        assert_eq!(style.text_styles.get(&TextStyle::Button), Some(&font(14.5)));
-        assert_eq!(style.text_styles.get(&TextStyle::Small), Some(&font(11.5)));
+        assert_eq!(
+            style.text_styles.get(&TextStyle::Body),
+            Some(&body(FONT_BODY))
+        );
+        assert_eq!(
+            style.text_styles.get(&TextStyle::Button),
+            Some(&semi(FONT_CONTROL))
+        );
+        assert_eq!(
+            style.text_styles.get(&TextStyle::Small),
+            Some(&body(FONT_META))
+        );
         assert_eq!(
             style.text_styles.get(&TextStyle::Monospace),
-            Some(&FontId::new(13.0, FontFamily::Monospace))
+            Some(&mono(FONT_CONTROL))
         );
         assert_eq!(
-            font_bold(15.0),
-            FontId::new(15.0, FontFamily::Name("bold".into()))
+            font_bold(16.0),
+            FontId::new(16.0, FontFamily::Name("semi".into()))
+        );
+        assert_eq!(
+            display(16.0),
+            FontId::new(16.0, FontFamily::Name("display".into()))
+        );
+        assert_eq!(
+            monob(13.0),
+            FontId::new(13.0, FontFamily::Name("monob".into()))
         );
     }
 }

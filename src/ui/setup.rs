@@ -10,8 +10,9 @@ use crate::platform::CMD_KEY_LABEL;
 use crate::specs::{Class, Role, spec, specs_of};
 use crate::strategy::Map;
 use crate::theme::{
-    self, ACCENT, BG, BORDER, CARD, CARD_HOVER, ROLE_HEALER, ROLE_TANK, TEXT, TEXT_DIM, TEXT_WEAK,
-    font, font_bold, mix, readable_class_color, text_on,
+    self, ACCENT, BG, BORDER, BORDER_HI, CARD_RADIUS, FONT_CONTROL, FONT_META, INK, INK2, MUTED,
+    ORANGE, ORANGE_BG, ROLE_HEALER, ROLE_TANK, SURFACE, SURFACE_HI, SURFACE2, TEXT_DIM, WELL, font,
+    font_bold, mix, mono, monob, readable_class_color, semi, text_on,
 };
 
 use super::BlitzApp;
@@ -30,56 +31,47 @@ impl BlitzApp {
                 ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::click());
             let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
             let p = ui.painter();
+            let r = CornerRadius::same(CARD_RADIUS);
             let fill = if selected {
-                mix(CARD, ACCENT, 0.11)
+                ORANGE_BG
             } else if resp.hovered() {
-                CARD_HOVER
+                SURFACE_HI
             } else {
-                CARD
+                SURFACE
             };
-            p.rect_filled(rect, CornerRadius::same(theme::RADIUS), fill);
+            p.rect_filled(rect, r, fill);
             let stroke = if resp.has_focus() {
                 Stroke::new(1.5, Color32::WHITE)
             } else if selected {
-                Stroke::new(1.5, ACCENT)
+                Stroke::new(1.0, ORANGE)
+            } else if resp.hovered() {
+                Stroke::new(1.0, BORDER_HI)
             } else {
                 Stroke::new(1.0, BORDER)
             };
-            p.rect_stroke(
-                rect,
-                CornerRadius::same(theme::RADIUS),
-                stroke,
-                StrokeKind::Inside,
-            );
-            if selected {
-                let bar = Rect::from_min_max(
-                    rect.min + vec2(1.0, 4.0),
-                    egui::pos2(rect.left() + 4.0, rect.bottom() - 4.0),
-                );
-                p.rect_filled(bar, CornerRadius::same(2), ACCENT);
-            }
-            let code_col = if selected { ACCENT } else { TEXT };
+            p.rect_stroke(rect, r, stroke, StrokeKind::Inside);
+            let code_col = if selected { ORANGE } else { INK };
             p.text(
-                rect.left_center() + vec2(12.0, 0.0),
+                rect.left_center() + vec2(11.0, 0.0),
                 Align2::LEFT_CENTER,
                 m.code(),
-                font_bold(15.0),
+                monob(FONT_CONTROL),
                 code_col,
             );
-            let x = rect.left() + 64.0;
+            let x = rect.left() + 60.0;
             p.text(
-                egui::pos2(x, rect.top() + 9.0),
+                egui::pos2(x, rect.top() + 8.0),
                 Align2::LEFT_TOP,
                 m.name(),
-                font(13.5),
-                TEXT,
+                semi(FONT_CONTROL),
+                INK,
             );
             p.text(
-                egui::pos2(x, rect.bottom() - 8.0),
+                egui::pos2(x, rect.bottom() - 7.0),
                 Align2::LEFT_BOTTOM,
                 m.kind(),
-                font(11.5),
-                TEXT_WEAK,
+                font(FONT_META),
+                MUTED,
             );
             if resp.clicked() {
                 clear_focus(ui, resp.id);
@@ -97,8 +89,8 @@ impl BlitzApp {
             let full = team_len == MAX_TEAM;
             ui.label(
                 egui::RichText::new(format!("{team_len}/{MAX_TEAM}"))
-                    .font(font_bold(12.0))
-                    .color(if full { ACCENT } else { TEXT_WEAK }),
+                    .font(monob(FONT_META))
+                    .color(if full { ORANGE } else { MUTED }),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let clear_resp = small_button(ui, "Clear", self.session.can_clear_team());
@@ -125,7 +117,8 @@ impl BlitzApp {
         section_rule(ui);
 
         // Roster: 8 slots, 4 per row. Click a chip to remove; right-click to pin/unpin as My spec.
-        let gap = 6.0;
+        let narrow_team = ui.available_width() < 410.0;
+        let gap = if narrow_team { 5.0 } else { 7.0 };
         let w = ((ui.available_width() - gap * 3.0) / 4.0).floor();
         let mut remove = None;
         let mut pin_toggle: Option<u8> = None;
@@ -138,8 +131,12 @@ impl BlitzApp {
                     let slot = row * 4 + col;
                     let occupied = slot < self.session.team().len();
                     let (rect, resp) = ui.allocate_exact_size(
-                        vec2(w, 32.0),
-                        if occupied { Sense::click() } else { Sense::hover() },
+                        vec2(w, 34.0),
+                        if occupied {
+                            Sense::click()
+                        } else {
+                            Sense::hover()
+                        },
                     );
                     let p = ui.painter();
                     let r = CornerRadius::same(theme::RADIUS);
@@ -150,14 +147,14 @@ impl BlitzApp {
                         if is_mine {
                             starred_shown = true;
                         }
-                        let raw_cc = theme::class_color(s.class);
+                        let raw_cc = readable_class_color(s.class);
                         let cc = if raw_cc == Color32::WHITE {
-                            mix(raw_cc, BG, 0.12)
+                            mix(raw_cc, BG, 0.08)
                         } else {
                             raw_cc
                         };
                         let fill = if resp.hovered() {
-                            mix(cc, Color32::BLACK, 0.25)
+                            mix(cc, Color32::BLACK, 0.22)
                         } else {
                             cc
                         };
@@ -174,26 +171,46 @@ impl BlitzApp {
                         };
                         let fg = text_on(fill);
                         if resp.has_focus() {
-                            let focus_col = if fg == Color32::WHITE { Color32::WHITE } else { ACCENT };
+                            let focus_col = if fg == Color32::WHITE {
+                                Color32::WHITE
+                            } else {
+                                ACCENT
+                            };
                             p.rect_stroke(rect, r, Stroke::new(2.0, focus_col), StrokeKind::Inside);
                         }
-                        let max_w = rect.width() - 8.0;
-                        let mut g = p.layout_no_wrap(label_owned.clone(), font_bold(12.0), fg);
+                        let max_w = (rect.width() - 6.0).max(16.0);
+                        let mut g = p.layout_no_wrap(label_owned.clone(), semi(FONT_CONTROL), fg);
                         if g.size().x > max_w {
-                            g = p.layout_no_wrap(label_owned.clone(), font_bold(10.8), fg);
+                            g = p.layout_no_wrap(label_owned.clone(), semi(FONT_META), fg);
                         }
                         if g.size().x > max_w {
-                            g = p.layout_no_wrap(label_owned, font(10.0), fg);
+                            g = p.layout_no_wrap(label_owned.clone(), font(FONT_META), fg);
+                        }
+                        if g.size().x > max_w {
+                            #[cfg(test)]
+                            self.metrics
+                                .setup_truncated_labels
+                                .push(format!("slot:{label_owned}"));
+                            let mut job = egui::text::LayoutJob::single_section(
+                                label_owned,
+                                egui::TextFormat::simple(font(FONT_META), fg),
+                            );
+                            job.wrap.max_width = max_w;
+                            job.wrap.max_rows = 1;
+                            job.wrap.break_anywhere = true;
+                            g = p.layout_job(job);
                         }
                         p.galley(rect.center() - g.size() * 0.5, g, fg);
                         let player_hdr = match self.session.team().name(slot) {
-                            Some(nm) => format!("{nm} ({})\n", s.short),
-                            None => String::new(),
+                            Some(nm) => format!("{nm} ({} {})\n", s.name, s.class.name()),
+                            None => format!("{} {}\n", s.name, s.class.name()),
                         };
                         let tip = if my_spec == Some(spec_id) {
                             format!("{player_hdr}Click to remove · Right-click to unpin My spec")
                         } else {
-                            format!("{player_hdr}Click to remove · Right-click to pin as My spec (auto-fills on New match)")
+                            format!(
+                                "{player_hdr}Click to remove · Right-click to pin as My spec (auto-fills on New match)"
+                            )
                         };
                         let resp = resp
                             .on_hover_cursor(CursorIcon::PointingHand)
@@ -206,13 +223,14 @@ impl BlitzApp {
                             remove = Some(slot);
                         }
                     } else {
+                        p.rect_filled(rect, r, WELL);
                         p.rect_stroke(rect, r, Stroke::new(1.0, BORDER), StrokeKind::Inside);
                         p.text(
                             rect.center(),
                             Align2::CENTER_CENTER,
                             format!("{}", slot + 1),
-                            font(12.0),
-                            TEXT_DIM,
+                            mono(FONT_META),
+                            MUTED,
                         );
                     }
                 }
@@ -244,104 +262,117 @@ impl BlitzApp {
             };
             ui.label(
                 egui::RichText::new(add_hint)
-                    .font(font(11.5))
+                    .font(font(FONT_META))
                     .color(TEXT_DIM),
             );
         });
         section_rule(ui);
 
-        // All 40 specs at once, one row per class.
+        // All 40 specs at once, one row per class (3 equal columns for 3-spec classes, 4 for Druid).
         let full = self.session.team().len() >= MAX_TEAM;
-        let narrow_team = ui.available_width() < 370.0;
-        let name_w = if narrow_team { 92.0 } else { 96.0 };
-        let class_font = if narrow_team { 12.2 } else { 13.0 };
-        let gap = 5.0;
-        let bw = ((ui.available_width() - name_w - gap * 4.0) / 4.0).floor();
+        let name_w = if narrow_team { 80.0 } else { 100.0 };
+        let class_font = if narrow_team { FONT_META } else { FONT_CONTROL };
+        let gap = if narrow_team { 4.0 } else { 6.0 };
         let enemy_extra = if self.session.team().enemy_specs.is_empty() {
-            208.0
+            224.0
         } else {
-            236.0
+            252.0
         };
         let row_h = ((panel_h - enemy_extra) / 13.0 - 5.0)
-            .clamp(22.0, 28.0)
+            .clamp(24.0, 32.0)
             .floor();
         ui.spacing_mut().interact_size.y = row_h;
         for class in Class::ALL {
-            let cc = theme::class_color(class);
             let label_cc = readable_class_color(class);
+            let class_specs: Vec<u8> = specs_of(class).collect();
+            let cols = class_specs.len() as f32;
+            let row_gap = if narrow_team && cols >= 4.0 { 3.0 } else { gap };
+            let avail_btns = (ui.available_width() - name_w - row_gap * cols).max(160.0);
+            let default_bw = (avail_btns / cols).floor();
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
+                ui.spacing_mut().item_spacing.x = row_gap;
                 let (rect, _) = ui.allocate_exact_size(vec2(name_w, row_h), Sense::hover());
                 ui.painter().text(
                     rect.left_center(),
                     Align2::LEFT_CENTER,
                     class.name(),
-                    font(class_font),
+                    semi(class_font),
                     label_cc,
                 );
-                for id in specs_of(class) {
+                for (spec_idx, id) in class_specs.into_iter().enumerate() {
                     let s = spec(id);
+                    let bw = if narrow_team && cols >= 4.0 {
+                        const DRUID_WEIGHTS: [f32; 4] = [0.255, 0.215, 0.305, 0.225];
+                        (avail_btns * DRUID_WEIGHTS[spec_idx.min(3)]).floor()
+                    } else {
+                        default_bw
+                    };
                     let count = self.session.team().count_spec(id);
                     let disabled = full && count == 0;
                     let interactive = !disabled;
                     let (rect, resp) = ui.allocate_exact_size(
                         vec2(bw, row_h),
-                        if interactive { Sense::click() } else { Sense::hover() },
+                        if interactive {
+                            Sense::click()
+                        } else {
+                            Sense::hover()
+                        },
                     );
                     let hovered = resp.hovered() && interactive;
                     let p = ui.painter();
-                    let r = CornerRadius::same(5);
-                    let fill_t = if hovered {
-                        0.38
-                    } else if count > 0 {
-                        0.28
-                    } else if disabled {
-                        0.11
+                    let r = CornerRadius::same(theme::RADIUS);
+                    let fill = if count > 0 || hovered {
+                        SURFACE_HI
                     } else {
-                        0.15
+                        WELL
                     };
-                    let fill = mix(BG, cc, fill_t);
                     p.rect_filled(rect, r, fill);
                     let stroke_col = if resp.has_focus() {
                         Color32::WHITE
-                    } else if hovered {
-                        mix(cc, Color32::WHITE, 0.25)
                     } else if count > 0 {
-                        cc
-                    } else if disabled {
-                        mix(BG, BORDER, 0.55)
+                        label_cc
+                    } else if hovered {
+                        BORDER_HI
                     } else {
-                        mix(BG, cc, 0.42)
+                        BORDER
                     };
                     p.rect_stroke(
                         rect,
                         r,
-                        Stroke::new(if count > 0 || resp.has_focus() { 1.4 } else { 1.0 }, stroke_col),
+                        Stroke::new(
+                            if count > 0 || resp.has_focus() {
+                                1.2
+                            } else {
+                                1.0
+                            },
+                            stroke_col,
+                        ),
                         StrokeKind::Inside,
                     );
 
+                    // Inset 3px role stripes stay at full strength even at 8/8.
                     let role_bar = match s.role {
-                        Role::Tank => Some(if disabled { mix(BG, ROLE_TANK, 0.50) } else { ROLE_TANK }),
-                        Role::Healer => Some(if disabled { mix(BG, ROLE_HEALER, 0.50) } else { ROLE_HEALER }),
+                        Role::Tank => Some(ROLE_TANK),
+                        Role::Healer => Some(ROLE_HEALER),
                         _ => None,
                     };
                     if let Some(bar_col) = role_bar {
                         let bar = Rect::from_min_max(
-                            rect.min + vec2(1.0, 3.0),
-                            egui::pos2(rect.left() + 4.0, rect.bottom() - 3.0),
+                            rect.min + vec2(4.0, 5.0),
+                            egui::pos2(rect.left() + 7.0, rect.bottom() - 5.0),
                         );
                         p.rect_filled(bar, CornerRadius::same(2), bar_col);
                     }
 
-                    let txt = if disabled {
-                        mix(BG, label_cc, 0.82)
-                    } else if hovered || count > 0 {
-                        Color32::WHITE
+                    let txt = if count > 0 || hovered {
+                        INK
+                    } else if disabled {
+                        MUTED
                     } else {
-                        mix(cc, Color32::WHITE, 0.30)
+                        INK2
                     };
-                    let left_inset = if role_bar.is_some() { 6.0 } else { 2.0 };
-                    let right_inset = if count >= 2 { 15.0 } else { 2.0 };
+                    let left_inset = if role_bar.is_some() { 8.0 } else { 2.0 };
+                    let right_inset = 2.0;
                     let text_rect = Rect::from_min_max(
                         egui::pos2(rect.left() + left_inset, rect.top()),
                         egui::pos2(
@@ -349,29 +380,40 @@ impl BlitzApp {
                             rect.bottom(),
                         ),
                     );
-                    let mut spec_font = if bw < 64.0 {
-                        11.0
-                    } else if narrow_team {
-                        11.5
-                    } else {
-                        12.5
+                    let count_suffix = (count >= 2).then(|| format!("x{count}"));
+                    let job_with_font = |f: egui::FontId| {
+                        let mut job = egui::text::LayoutJob::default();
+                        job.append(s.button(), 0.0, egui::TextFormat::simple(f, txt));
+                        if let Some(ref suf) = count_suffix {
+                            job.append(
+                                suf,
+                                2.0,
+                                egui::TextFormat::simple(font_bold(FONT_META), ORANGE),
+                            );
+                        }
+                        job
                     };
-                    let mut g = p.layout_no_wrap(s.button().to_string(), font(spec_font), txt);
+                    let mut g = p.layout_job(job_with_font(semi(FONT_CONTROL)));
                     if g.size().x > text_rect.width() {
-                        spec_font = (spec_font - 1.2).max(9.5);
-                        g = p.layout_no_wrap(s.button().to_string(), font(spec_font), txt);
+                        g = p.layout_job(job_with_font(semi(FONT_META)));
+                    }
+                    if g.size().x > text_rect.width() {
+                        g = p.layout_job(job_with_font(font(FONT_META)));
+                    }
+                    if g.size().x > text_rect.width() {
+                        #[cfg(test)]
+                        self.metrics.setup_truncated_labels.push(format!(
+                            "spec:{}{}",
+                            s.button(),
+                            count_suffix.as_deref().unwrap_or("")
+                        ));
+                        let mut job = job_with_font(font(FONT_META));
+                        job.wrap.max_width = text_rect.width();
+                        job.wrap.max_rows = 1;
+                        job.wrap.break_anywhere = true;
+                        g = p.layout_job(job);
                     }
                     p.galley(text_rect.center() - g.size() * 0.5, g, txt);
-
-                    if count >= 2 {
-                        p.text(
-                            rect.right_top() + vec2(-3.0, 1.0),
-                            Align2::RIGHT_TOP,
-                            format!("x{count}"),
-                            font_bold(if bw < 64.0 { 8.5 } else { 9.5 }),
-                            ACCENT,
-                        );
-                    }
 
                     if interactive {
                         let role_name = match s.role {
@@ -434,10 +476,10 @@ impl BlitzApp {
 
     fn render_setup_enemy_strip(&mut self, ui: &mut Ui) {
         let strip_resp = Frame::new()
-            .fill(CARD)
+            .fill(SURFACE2)
             .stroke(Stroke::new(1.0, BORDER))
-            .corner_radius(CornerRadius::same(theme::RADIUS))
-            .inner_margin(Margin::symmetric(8, 5))
+            .corner_radius(CornerRadius::same(CARD_RADIUS))
+            .inner_margin(Margin::symmetric(10, 6))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 4.0;

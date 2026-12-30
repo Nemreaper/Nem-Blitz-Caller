@@ -156,6 +156,7 @@ jobs:
 
           cp dist/NemBlitzCaller "${APP_DIR}/Contents/MacOS/NemBlitzCaller"
           chmod +x "${APP_DIR}/Contents/MacOS/NemBlitzCaller"
+          cp -R licenses "${APP_DIR}/Contents/Resources/licenses"
 
           HAS_ICON=0
           ICON_SRC=""

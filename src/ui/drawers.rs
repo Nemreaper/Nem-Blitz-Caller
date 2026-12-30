@@ -1,15 +1,14 @@
 //! Setup-view collapsible drawers: NemBlitzBridge addon manager and GitHub Releases updater.
 
 use eframe::egui::{
-    self, Align, CornerRadius, FontFamily, FontId, Frame, Layout, Margin, Sense, Stroke, Ui,
-    text::LayoutJob, vec2,
+    self, Align, CornerRadius, Frame, Layout, Margin, Sense, Stroke, Ui, text::LayoutJob, vec2,
 };
 
 use crate::bridge_installer::{self, BridgeNotice, BridgeStatus};
 use crate::self_update::InstallCapability;
 use crate::theme::{
-    self, ACCENT, ACCENT_DIM, BG_SIDE, BORDER, CARD, GREEN, HORDE, TEXT, TEXT_DIM, TEXT_WEAK, font,
-    font_bold, mix,
+    self, ACCENT, ACCENT_DIM, BG_SIDE, BORDER, CARD, FONT_CONTROL, FONT_META, GREEN, HORDE, TEXT,
+    TEXT_DIM, TEXT_WEAK, font, font_bold, mix, mono,
 };
 use crate::updater::{self, CURRENT_VERSION, ErrorRetry, UpdaterState};
 
@@ -112,7 +111,7 @@ impl BlitzApp {
                             let (rect, resp) = ui.allocate_exact_size(vec2(path_w, 20.0), Sense::hover());
                             let mut job = LayoutJob::single_section(
                                 display_text,
-                                egui::TextFormat::simple(FontId::new(12.0, FontFamily::Monospace), TEXT_WEAK),
+                                egui::TextFormat::simple(mono(FONT_META), TEXT_WEAK),
                             );
                             job.wrap.max_width = path_w;
                             job.wrap.max_rows = 1;
@@ -138,19 +137,19 @@ impl BlitzApp {
                             status_dot(ui, GREEN);
                             ui.label(
                                 egui::RichText::new("Installed. Type /reload if WoW is already open.")
-                                    .font(font(11.5))
+                                    .font(font(FONT_META))
                                     .color(TEXT_WEAK),
                             );
                         }
                         Some(BridgeNotice::Error(err)) => {
-                            ui.label(egui::RichText::new(err).font(font(11.5)).color(ACCENT));
+                            ui.label(egui::RichText::new(err).font(font(FONT_META)).color(ACCENT));
                         }
                         None => {
                             ui.label(
                                 egui::RichText::new(
                                     "Auto-fills map, faction, and all 8 teammate specs in Blitz starting rooms.",
                                 )
-                                .font(font(11.5))
+                                .font(font(FONT_META))
                                 .color(TEXT_WEAK),
                             );
                         }
@@ -164,54 +163,58 @@ impl BlitzApp {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     ui.label(
                         egui::RichText::new(format!("Nem: Blitz Caller v{CURRENT_VERSION}"))
-                            .font(font(11.5))
+                            .font(font(FONT_META))
                             .color(TEXT_DIM),
                     );
 
                     match self.updater.state() {
                         UpdaterState::Checking { .. } => {
-                            ui.label(egui::RichText::new("Checking for updates…").font(font(11.5)).color(TEXT_WEAK));
+                            ui.label(
+                                egui::RichText::new("Checking for updates…")
+                                    .font(font(FONT_META))
+                                    .color(TEXT_WEAK),
+                            );
                         }
                         UpdaterState::UpToDate { manual: true } => {
                             status_dot(ui, GREEN);
                             ui.label(
                                 egui::RichText::new(format!("Up to date (v{CURRENT_VERSION})"))
-                                    .font(font(11.5))
+                                    .font(font(FONT_META))
                                     .color(TEXT_WEAK),
                             );
                         }
                         UpdaterState::Available(info) => {
                             ui.label(
                                 egui::RichText::new(format!("Version v{} is available.", info.version))
-                                    .font(font(11.5))
+                                    .font(font(FONT_META))
                                     .color(ACCENT),
                             );
                         }
                         UpdaterState::Downloading { info, .. } => {
                             ui.label(
                                 egui::RichText::new(format!("Downloading v{}…", info.version))
-                                    .font(font(11.5))
+                                    .font(font(FONT_META))
                                     .color(ACCENT),
                             );
                         }
                         UpdaterState::Verifying { .. } => {
                             ui.label(
                                 egui::RichText::new("Verifying SHA-256 checksum…")
-                                    .font(font(11.5))
+                                    .font(font(FONT_META))
                                     .color(TEXT_WEAK),
                             );
                         }
                         UpdaterState::ReadyToInstall { info, .. } => {
                             ui.label(
                                 egui::RichText::new(format!("Version v{} is ready to install.", info.version))
-                                    .font(font(11.5))
+                                    .font(font(FONT_META))
                                     .color(GREEN),
                             );
                         }
                         UpdaterState::Installing { .. } => {
                             ui.label(
                                 egui::RichText::new("Installing update and restarting…")
-                                    .font(font(11.5))
+                                    .font(font(FONT_META))
                                     .color(ACCENT),
                             );
                         }
@@ -378,7 +381,7 @@ impl BlitzApp {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.label(
                                     egui::RichText::new(label_text)
-                                        .font(FontId::new(11.5, FontFamily::Monospace))
+                                        .font(mono(FONT_META))
                                         .color(TEXT_WEAK),
                                 );
                                 let bar_w = (ui.available_width() - 4.0).max(60.0);
@@ -438,7 +441,7 @@ impl BlitzApp {
                                     "Version v{} is downloaded and verified (SHA-256). Close and restart Nem: Blitz Caller to install?",
                                     info.version
                                 ))
-                                .font(font_bold(12.5))
+                                .font(font_bold(FONT_CONTROL))
                                 .color(TEXT),
                             );
                         });

@@ -1,4 +1,4 @@
-//! Cross-platform paths, system font candidates, and OS conventions (Windows & macOS).
+//! Cross-platform paths and OS conventions (Windows & macOS).
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -289,43 +289,6 @@ pub fn clipboard_sequence_number() -> Option<u64> {
     None
 }
 
-/// Ordered `(regular, bold)` system font candidates for Windows.
-#[allow(dead_code)]
-pub fn system_font_candidates_windows() -> (&'static [&'static str], &'static [&'static str]) {
-    (
-        &[r"C:\Windows\Fonts\segoeui.ttf"],
-        &[r"C:\Windows\Fonts\seguisb.ttf"],
-    )
-}
-
-/// Ordered `(regular, bold)` system font candidates for macOS.
-#[allow(dead_code)]
-pub fn system_font_candidates_macos() -> (&'static [&'static str], &'static [&'static str]) {
-    (
-        &[
-            "/System/Library/Fonts/SFNS.ttf",
-            "/System/Library/Fonts/Supplemental/Arial.ttf",
-        ],
-        &["/System/Library/Fonts/Supplemental/Arial Bold.ttf"],
-    )
-}
-
-/// Ordered `(regular, bold)` system font candidates for the active OS.
-pub fn system_font_candidates() -> (&'static [&'static str], &'static [&'static str]) {
-    #[cfg(windows)]
-    {
-        system_font_candidates_windows()
-    }
-    #[cfg(target_os = "macos")]
-    {
-        system_font_candidates_macos()
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        (&[], &[])
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -409,17 +372,6 @@ mod tests {
                 "GetClipboardSequenceNumber should return non-zero on interactive Windows desktop"
             );
         }
-    }
-
-    #[test]
-    fn system_font_candidates_are_populated_for_windows_and_macos() {
-        let (win_reg, win_bold) = system_font_candidates_windows();
-        assert!(!win_reg.is_empty());
-        assert!(!win_bold.is_empty());
-
-        let (mac_reg, mac_bold) = system_font_candidates_macos();
-        assert!(!mac_reg.is_empty());
-        assert!(!mac_bold.is_empty());
     }
 
     #[test]

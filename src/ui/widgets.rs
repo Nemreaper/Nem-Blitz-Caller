@@ -1,8 +1,8 @@
 //! Painted UI widgets and formatting helpers shared across Setup, Strategy, and Drawers.
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Rect, Sense, Stroke,
-    StrokeKind, Ui, text::LayoutJob, vec2,
+    self, Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, StrokeKind, Ui,
+    text::LayoutJob, vec2,
 };
 
 use crate::bridge_installer::BridgeStatus;
@@ -11,8 +11,10 @@ use crate::comp::{MAX_TEAM, Team};
 use crate::session::Line;
 use crate::specs::spec;
 use crate::theme::{
-    self, ACCENT, ACCENT_DIM, BG, BG_SIDE, BORDER, CARD, CARD_DONE, CARD_HOVER, GREEN, ROLE_HEALER,
-    ROLE_TANK, TEXT, TEXT_DIM, TEXT_WEAK, font, font_bold, mix, text_on,
+    self, ACCENT, ACCENT_DIM, BG_SIDE, BORDER, BORDER_HI, CARD, CARD_DONE, CARD_HOVER, CARD_RADIUS,
+    FONT_BODY, FONT_CONTROL, FONT_META, FONT_TITLE, GOLD, GREEN, INK, INK2, MUTED, ORANGE,
+    ORANGE_BG, ORANGE_TEXT, ROLE_HEALER, ROLE_TANK, ROW_LINE, STATUS_GREEN, SURFACE, SURFACE_HI,
+    SURFACE2, TEXT, TEXT_DIM, TEXT_WEAK, WELL, font, font_bold, mix, mono, monob, semi, text_on,
 };
 
 pub(super) fn clear_focus(ui: &Ui, id: egui::Id) {
@@ -22,29 +24,21 @@ pub(super) fn clear_focus(ui: &Ui, id: egui::Id) {
 pub(super) fn render_team_summary(ui: &mut Ui, team: &Team) {
     let sm = team.summary();
     let mut job = LayoutJob::default();
-    let sep = egui::TextFormat::simple(font(12.0), TEXT_DIM);
+    let sep = egui::TextFormat::simple(font(FONT_CONTROL), TEXT_DIM);
     let h_col = if sm.healers > 0 {
         ROLE_HEALER
     } else {
         TEXT_WEAK
     };
     let t_col = if sm.tanks > 0 { ROLE_TANK } else { TEXT_WEAK };
-    let s_col = if sm.stealth > 0 { ACCENT } else { TEXT_WEAK };
+    let s_col = if sm.stealth > 0 { ACCENT } else { TEXT_DIM };
 
-    let h_font = if sm.healers > 0 {
-        font_bold(12.0)
-    } else {
-        font(12.0)
-    };
-    let t_font = if sm.tanks > 0 {
-        font_bold(12.0)
-    } else {
-        font(12.0)
-    };
+    let h_font = semi(FONT_CONTROL);
+    let t_font = semi(FONT_CONTROL);
     let s_font = if sm.stealth > 0 {
-        font_bold(12.0)
+        semi(FONT_CONTROL)
     } else {
-        font(12.0)
+        font(FONT_CONTROL)
     };
 
     job.append(
@@ -70,7 +64,7 @@ pub(super) fn render_team_summary(ui: &mut Ui, team: &Team) {
     job.append(
         &format!("{} DPS ({}m {}r)", sm.dps, sm.melee, sm.ranged),
         0.0,
-        egui::TextFormat::simple(font(12.0), TEXT_WEAK),
+        egui::TextFormat::simple(semi(FONT_CONTROL), TEXT_WEAK),
     );
     job.append("  ·  ", 0.0, sep);
     job.append(
@@ -91,9 +85,9 @@ pub(super) struct CardState {
 }
 
 pub(super) fn card(ui: &mut Ui, line: &Line, st: CardState) -> egui::Response {
-    let pad = if st.compact { 5.5 } else { 11.0 };
-    let header_h = if st.compact { 16.5 } else { 17.0 };
-    let body_size = if st.compact { 13.0 } else { 14.0 };
+    let pad = if st.compact { 7.0 } else { 12.0 };
+    let header_h = if st.compact { 20.0 } else { 24.0 };
+    let body_size = if st.compact { FONT_CONTROL } else { FONT_BODY };
     let width = ui.available_width();
     let text_col = if st.copied && !st.flashing {
         TEXT_WEAK
@@ -102,12 +96,12 @@ pub(super) fn card(ui: &mut Ui, line: &Line, st: CardState) -> egui::Response {
     };
 
     let mut job = LayoutJob::default();
-    job.wrap.max_width = width - pad * 2.0 - 4.0;
+    job.wrap.max_width = width - pad * 2.0 - 6.0;
     if line.prefix_len > 0 {
         job.append(
             &line.text[..line.prefix_len],
             0.0,
-            egui::TextFormat::simple(font(body_size), TEXT_DIM),
+            egui::TextFormat::simple(mono(FONT_CONTROL), MUTED),
         );
     }
     job.append(
@@ -117,101 +111,115 @@ pub(super) fn card(ui: &mut Ui, line: &Line, st: CardState) -> egui::Response {
     );
     let galley = ui.painter().layout_job(job);
 
-    let height = pad + header_h + 4.0 + galley.size().y + pad;
+    let height = pad + header_h + 6.0 + galley.size().y + pad;
     let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let p = ui.painter();
-    let r = CornerRadius::same(theme::RADIUS);
+    let r = CornerRadius::same(CARD_RADIUS);
 
-    let fill = if resp.hovered() {
-        CARD_HOVER
+    let fill = if resp.hovered() && !st.next {
+        SURFACE_HI
     } else if st.next && !st.flashing {
-        mix(CARD, ACCENT, 0.07)
+        ORANGE_BG
     } else if st.copied && !st.flashing {
         CARD_DONE
     } else {
-        CARD
+        SURFACE2
     };
     p.rect_filled(rect, r, fill);
     let stroke = if st.flashing {
         Stroke::new(2.0, GREEN)
     } else if resp.has_focus() {
         Stroke::new(1.5, Color32::WHITE)
-    } else if st.next {
-        Stroke::new(1.5, ACCENT)
     } else {
         Stroke::new(1.0, BORDER)
     };
     p.rect_stroke(rect, r, stroke, StrokeKind::Inside);
 
     if st.flashing || st.next {
-        let bar_col = if st.flashing { GREEN } else { ACCENT };
+        let bar_col = if st.flashing { GREEN } else { ORANGE };
         let bar = Rect::from_min_max(
-            rect.min + vec2(1.0, 4.0),
-            egui::pos2(rect.left() + 4.0, rect.bottom() - 4.0),
+            rect.min + vec2(0.0, 2.0),
+            egui::pos2(rect.left() + 3.0, rect.bottom() - 2.0),
         );
         p.rect_filled(bar, CornerRadius::same(2), bar_col);
     }
 
-    let left_x = rect.left() + pad + 4.0;
+    let left_x = rect.left() + pad + 2.0;
     let top = rect.top() + pad;
+    let header_mid_y = top + header_h * 0.5;
     let mut x = left_x;
     let label = match line.part {
         Some((a, b)) => format!("{}  {a}/{b}", line.label.to_ascii_uppercase()),
         None => line.label.to_ascii_uppercase(),
     };
     let lr = p.text(
-        egui::pos2(x, top),
-        Align2::LEFT_TOP,
+        egui::pos2(x, header_mid_y),
+        Align2::LEFT_CENTER,
         label,
-        font_bold(11.0),
-        if st.next { ACCENT } else { TEXT_WEAK },
+        font_bold(FONT_META),
+        if st.next { ORANGE_TEXT } else { INK2 },
     );
-    x = lr.right() + 10.0;
+    x = lr.right() + 8.0;
     if st.flashing {
-        tag(p, x, top, "COPIED", GREEN);
+        tag(p, x, header_mid_y, "COPIED", GREEN, false);
     } else if st.next {
-        tag(p, x, top, "NEXT", ACCENT);
+        tag(p, x, header_mid_y, "NEXT", ORANGE_TEXT, true);
     } else if st.in_clipboard {
-        tag(p, x, top, "LAST COPIED", GREEN);
+        tag(p, x, header_mid_y, "LAST COPIED", GREEN, false);
     } else if st.copied {
-        tag(p, x, top, "COPIED", TEXT_DIM);
+        tag(p, x, header_mid_y, "COPIED", TEXT_DIM, false);
     }
 
-    let (chip_w, chip_h, chip_y, chip_font) = if st.compact {
-        (52.0, 19.0, top - 1.5, 11.5)
+    let (chip_w, chip_h) = if st.compact {
+        (56.0, 22.0)
     } else {
-        (56.0, 21.0, top - 3.0, 12.0)
+        (60.0, 26.0)
     };
     let chip = Rect::from_min_size(
-        egui::pos2(rect.right() - pad - chip_w, chip_y),
+        egui::pos2(rect.right() - pad - chip_w, header_mid_y - chip_h * 0.5),
         vec2(chip_w, chip_h),
     );
+    let chip_is_primary = st.next && !st.flashing;
     let chip_fill = if st.flashing {
-        mix(CARD, GREEN, 0.3)
+        mix(SURFACE, GREEN, 0.3)
+    } else if chip_is_primary {
+        if resp.hovered() {
+            mix(ORANGE, Color32::WHITE, 0.12)
+        } else {
+            ORANGE
+        }
     } else if resp.hovered() {
-        ACCENT_DIM
-    } else if st.next {
-        mix(CARD, ACCENT, 0.24)
+        SURFACE_HI
     } else {
-        mix(CARD, BORDER, 0.6)
+        SURFACE
     };
-    p.rect_filled(chip, CornerRadius::same(4), chip_fill);
-    if st.next && !st.flashing {
+    p.rect_filled(chip, CornerRadius::same(theme::RADIUS), chip_fill);
+    if !st.flashing {
+        let chip_stroke = if chip_is_primary {
+            Stroke::new(1.0, ORANGE)
+        } else {
+            Stroke::new(1.0, BORDER_HI)
+        };
         p.rect_stroke(
             chip,
-            CornerRadius::same(4),
-            Stroke::new(1.0, ACCENT),
+            CornerRadius::same(theme::RADIUS),
+            chip_stroke,
             StrokeKind::Inside,
         );
     }
     let chip_text = if st.flashing { "Copied" } else { "Copy" };
+    let chip_fg = if chip_is_primary {
+        text_on(ORANGE)
+    } else {
+        INK
+    };
     p.text(
         chip.center(),
         Align2::CENTER_CENTER,
         chip_text,
-        font_bold(chip_font),
-        TEXT,
+        semi(FONT_CONTROL),
+        chip_fg,
     );
 
     let bytes = line.text.len();
@@ -222,15 +230,15 @@ pub(super) fn card(ui: &mut Ui, line: &Line, st: CardState) -> egui::Response {
             TEXT_DIM
         };
         p.text(
-            egui::pos2(chip.left() - 10.0, top),
-            Align2::RIGHT_TOP,
+            egui::pos2(chip.left() - 10.0, header_mid_y),
+            Align2::RIGHT_CENTER,
             format!("{bytes}/{CHAT_LIMIT}"),
-            font(11.0),
+            mono(FONT_META),
             bcol,
         );
     }
 
-    p.galley(egui::pos2(left_x, top + header_h + 4.0), galley, text_col);
+    p.galley(egui::pos2(left_x, top + header_h + 6.0), galley, text_col);
     resp
 }
 
@@ -266,7 +274,7 @@ pub(super) fn compact_copied_card(ui: &mut Ui, line: &Line, in_clipboard: bool) 
         egui::pos2(rect.left() + pad, rect.center().y),
         Align2::LEFT_CENTER,
         label,
-        font_bold(10.5),
+        font_bold(FONT_META),
         TEXT_DIM,
     );
     let tag_x = lr.right() + 8.0;
@@ -275,7 +283,7 @@ pub(super) fn compact_copied_card(ui: &mut Ui, line: &Line, in_clipboard: bool) 
     } else {
         ("COPIED", TEXT_DIM)
     };
-    let tag_rect = tag(p, tag_x, rect.center().y - 7.5, badge_lbl, badge_col);
+    let tag_rect = tag(p, tag_x, rect.center().y, badge_lbl, badge_col, false);
 
     let preview_x = tag_rect.right() + 8.0;
     let right_pad = if resp.hovered() { 68.0 } else { 14.0 };
@@ -301,12 +309,18 @@ pub(super) fn compact_copied_card(ui: &mut Ui, line: &Line, in_clipboard: bool) 
             egui::pos2(rect.right() - pad - 54.0, rect.center().y - 10.0),
             vec2(54.0, 20.0),
         );
-        p.rect_filled(chip, CornerRadius::same(4), ACCENT_DIM);
+        p.rect_filled(chip, CornerRadius::same(4), ORANGE_BG);
+        p.rect_stroke(
+            chip,
+            CornerRadius::same(4),
+            Stroke::new(1.0, ACCENT),
+            StrokeKind::Inside,
+        );
         p.text(
             chip.center(),
             Align2::CENTER_CENTER,
             "Copy",
-            font_bold(11.5),
+            font_bold(FONT_META),
             TEXT,
         );
     }
@@ -331,11 +345,11 @@ pub(super) fn quick_tile_dense(
     let r = CornerRadius::same(theme::RADIUS);
 
     let fill = if flashing {
-        mix(CARD, GREEN, 0.18)
+        mix(SURFACE2, GREEN, 0.18)
     } else if resp.hovered() {
-        CARD_HOVER
+        SURFACE_HI
     } else {
-        CARD
+        SURFACE2
     };
     p.rect_filled(rect, r, fill);
     let stroke = if flashing {
@@ -343,7 +357,7 @@ pub(super) fn quick_tile_dense(
     } else if resp.has_focus() {
         Stroke::new(1.5, Color32::WHITE)
     } else if resp.hovered() {
-        Stroke::new(1.5, ACCENT)
+        Stroke::new(1.0, BORDER_HI)
     } else if last_copied {
         Stroke::new(1.2, mix(BORDER, GREEN, 0.65))
     } else {
@@ -351,59 +365,54 @@ pub(super) fn quick_tile_dense(
     };
     p.rect_stroke(rect, r, stroke, StrokeKind::Inside);
 
-    let pad = 7.0;
+    let pad = 8.0;
     let mut x = rect.left() + pad;
     if let Some(badge) = key_badge {
-        let key_w = if badge.len() > 1 { 20.0 } else { 16.0 };
-        let key_rect = Rect::from_min_size(egui::pos2(x, rect.center().y - 8.0), vec2(key_w, 16.0));
-        p.rect_filled(key_rect, CornerRadius::same(3), BG_SIDE);
+        let key_w = if badge.len() > 1 { 24.0 } else { 18.0 };
+        let key_rect = Rect::from_min_size(egui::pos2(x, rect.center().y - 9.0), vec2(key_w, 18.0));
+        p.rect_filled(key_rect, CornerRadius::same(4), WELL);
         let key_col = if flashing || last_copied {
             GREEN
         } else if resp.hovered() {
-            ACCENT
+            BORDER_HI
         } else {
             BORDER
         };
         let num_col = if flashing || last_copied {
             GREEN
         } else if resp.hovered() {
-            ACCENT
+            INK
         } else {
-            TEXT_WEAK
+            MUTED
         };
         p.rect_stroke(
             key_rect,
-            CornerRadius::same(3),
+            CornerRadius::same(4),
             Stroke::new(1.0, key_col),
             StrokeKind::Inside,
         );
-        let badge_font = if badge.len() > 1 {
-            font_bold(9.5)
-        } else {
-            font_bold(11.0)
-        };
         p.text(
             key_rect.center(),
             Align2::CENTER_CENTER,
             badge,
-            badge_font,
+            monob(FONT_META),
             num_col,
         );
-        x = key_rect.right() + 6.0;
+        x = key_rect.right() + 8.0;
     }
 
     let right_badge_w = if last_copied && !flashing { 12.0 } else { 0.0 };
     let max_w = (rect.right() - pad - right_badge_w - x).max(20.0);
-    let col = if flashing { GREEN } else { TEXT };
+    let col = if flashing { GREEN } else { INK };
     let display_label = line.dense_label();
-    let mut g = p.layout_no_wrap(display_label.to_string(), font_bold(11.5), col);
+    let mut g = p.layout_no_wrap(display_label.to_string(), semi(FONT_CONTROL), col);
     if g.size().x > max_w {
-        g = p.layout_no_wrap(display_label.to_string(), font_bold(10.5), col);
+        g = p.layout_no_wrap(display_label.to_string(), semi(FONT_META), col);
     }
     if g.size().x > max_w {
         let mut job = LayoutJob::single_section(
             display_label.to_string(),
-            egui::TextFormat::simple(font_bold(9.8), col),
+            egui::TextFormat::simple(font(FONT_META), col),
         );
         job.wrap.max_width = max_w;
         job.wrap.max_rows = 1;
@@ -482,29 +491,165 @@ pub(super) fn waiting_note(ui: &mut Ui, note: &str) {
     );
 }
 
-/// Borderless soft-tinted read-only badge (clearly distinct from interactive/disabled buttons).
+/// Quiet monospace read-only badge (progress counter or Match-view map/comp summary).
 pub(super) fn status_badge(ui: &mut Ui, text: &str, col: Color32) -> egui::Response {
     let g = ui
         .painter()
-        .layout_no_wrap(text.to_string(), font(12.0), col);
-    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 14.0, 24.0), Sense::hover());
+        .layout_no_wrap(text.to_string(), mono(FONT_META), col);
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 12.0, 24.0), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(4), mix(BG, CARD, 0.75));
-    p.text(rect.center(), Align2::CENTER_CENTER, text, font(12.0), col);
+    p.rect_filled(rect, CornerRadius::same(4), Color32::TRANSPARENT);
+    p.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        text,
+        mono(FONT_META),
+        col,
+    );
     resp
 }
 
-fn tag(p: &egui::Painter, x: f32, top: f32, text: &str, col: Color32) -> Rect {
-    let g = p.layout_no_wrap(text.to_string(), font_bold(10.0), col);
-    let r = Rect::from_min_size(egui::pos2(x, top - 1.0), g.size() + vec2(10.0, 3.0));
+fn tag(
+    p: &egui::Painter,
+    x: f32,
+    center_y: f32,
+    text: &str,
+    col: Color32,
+    ember_fill: bool,
+) -> Rect {
+    let g = p.layout_no_wrap(text.to_string(), font_bold(FONT_META), col);
+    let sz = g.size() + vec2(10.0, 4.0);
+    let r = Rect::from_min_size(egui::pos2(x, center_y - sz.y * 0.5), sz);
+    if ember_fill {
+        p.rect_filled(r, CornerRadius::same(4), mix(ORANGE_BG, ORANGE, 0.16));
+    }
     p.rect_stroke(
         r,
-        CornerRadius::same(3),
-        Stroke::new(1.0, col),
+        CornerRadius::same(4),
+        Stroke::new(1.0, if ember_fill { ORANGE } else { col }),
         StrokeKind::Inside,
     );
-    p.galley(r.min + vec2(5.0, 1.5), g, col);
+    p.galley(r.center() - g.size() * 0.5, g, col);
     r
+}
+
+/// Faction toggle button (`Alliance` / `Horde`): selected uses vibrant faction tint;
+/// unselected carries a `3px` faction-color left indicator strip.
+pub(super) fn faction_pill(
+    ui: &mut Ui,
+    text: &str,
+    selected: bool,
+    accent: Color32,
+    min_w: f32,
+) -> egui::Response {
+    let g = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), semi(FONT_CONTROL), INK);
+    let w = (g.size().x + 22.0).max(min_w);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    let p = ui.painter();
+    let r = CornerRadius::same(theme::RADIUS);
+    let fill = if selected {
+        mix(SURFACE, accent, 0.24)
+    } else if resp.hovered() {
+        SURFACE_HI
+    } else {
+        SURFACE2
+    };
+    p.rect_filled(rect, r, fill);
+    let stroke = if resp.has_focus() {
+        Stroke::new(1.5, Color32::WHITE)
+    } else if selected {
+        Stroke::new(1.0, accent)
+    } else if resp.hovered() {
+        Stroke::new(1.0, BORDER_HI)
+    } else {
+        Stroke::new(1.0, BORDER)
+    };
+    p.rect_stroke(rect, r, stroke, StrokeKind::Inside);
+    if !selected {
+        let strip = Rect::from_min_max(
+            rect.min + vec2(0.0, 2.0),
+            egui::pos2(rect.left() + 3.0, rect.bottom() - 2.0),
+        );
+        p.rect_filled(strip, CornerRadius::same(2), accent);
+    }
+    let col = if selected || resp.hovered() {
+        INK
+    } else {
+        INK2
+    };
+    p.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        text,
+        semi(FONT_CONTROL),
+        col,
+    );
+    resp
+}
+
+/// Top-bar quiet transparent ghost utility button with optional status dot.
+pub(super) fn ghost_dot_pill(
+    ui: &mut Ui,
+    text: &str,
+    dot_color: Option<Color32>,
+    bright_text: bool,
+    compact_pad: bool,
+    min_w: f32,
+) -> egui::Response {
+    let f = semi(FONT_CONTROL);
+    let text_col = if bright_text { INK } else { INK2 };
+    let g = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), f.clone(), text_col);
+    let pad_x = if compact_pad { 10.0 } else { 18.0 };
+    let dot_extra = if dot_color.is_some() { 13.0 } else { 0.0 };
+    let w = (g.size().x + pad_x + dot_extra).max(min_w);
+    let h = if compact_pad { 28.0 } else { 30.0 };
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    let p = ui.painter();
+    let r = CornerRadius::same(theme::RADIUS);
+    let fill = if resp.hovered() {
+        SURFACE_HI
+    } else {
+        Color32::TRANSPARENT
+    };
+    p.rect_filled(rect, r, fill);
+    let stroke = if resp.has_focus() {
+        Stroke::new(1.5, Color32::WHITE)
+    } else if resp.hovered() {
+        Stroke::new(1.0, BORDER_HI)
+    } else {
+        Stroke::new(1.0, BORDER)
+    };
+    p.rect_stroke(rect, r, stroke, StrokeKind::Inside);
+    let final_col = if resp.hovered() || bright_text {
+        INK
+    } else {
+        INK2
+    };
+    if let Some(dcol) = dot_color {
+        let g = p.layout_no_wrap(text.to_string(), f, final_col);
+        let dot_r = 3.5;
+        let gap = 6.0;
+        let content_w = dot_r * 2.0 + gap + g.size().x;
+        let start_x = rect.center().x - content_w * 0.5;
+        p.circle_filled(egui::pos2(start_x + dot_r, rect.center().y), dot_r, dcol);
+        p.galley(
+            egui::pos2(
+                start_x + dot_r * 2.0 + gap,
+                rect.center().y - g.size().y * 0.5,
+            ),
+            g,
+            final_col,
+        );
+    } else {
+        p.text(rect.center(), Align2::CENTER_CENTER, text, f, final_col);
+    }
+    resp
 }
 
 pub(super) fn pill(
@@ -516,41 +661,77 @@ pub(super) fn pill(
 ) -> egui::Response {
     let g = ui
         .painter()
-        .layout_no_wrap(text.to_string(), font(12.5), TEXT);
-    let w = (g.size().x + 16.0).max(min_w);
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
+        .layout_no_wrap(text.to_string(), semi(FONT_CONTROL), INK);
+    let pad_x = if min_w > 0.0 && min_w <= 42.0 {
+        10.0
+    } else {
+        18.0
+    };
+    let w = (g.size().x + pad_x).max(min_w);
+    let h = if min_w > 0.0 && min_w <= 42.0 {
+        28.0
+    } else {
+        30.0
+    };
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let p = ui.painter();
     let r = CornerRadius::same(theme::RADIUS);
     let fill = if selected {
-        mix(BG, accent, 0.30)
+        if accent == ORANGE {
+            ORANGE_BG
+        } else {
+            mix(SURFACE, accent, 0.24)
+        }
     } else if resp.hovered() {
-        CARD_HOVER
+        SURFACE_HI
     } else {
-        CARD
+        Color32::TRANSPARENT
     };
     p.rect_filled(rect, r, fill);
     let stroke = if resp.has_focus() {
         Stroke::new(1.5, Color32::WHITE)
     } else if selected {
-        Stroke::new(1.5, accent)
+        Stroke::new(1.0, accent)
+    } else if resp.hovered() {
+        Stroke::new(1.0, BORDER_HI)
     } else {
         Stroke::new(1.0, BORDER)
     };
     p.rect_stroke(rect, r, stroke, StrokeKind::Inside);
-    let col = if selected { Color32::WHITE } else { TEXT };
-    p.text(rect.center(), Align2::CENTER_CENTER, text, font(12.5), col);
+    let col = if selected || resp.hovered() {
+        INK
+    } else {
+        INK2
+    };
+    p.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        text,
+        semi(FONT_CONTROL),
+        col,
+    );
     resp
 }
 
-/// Top-bar action pill matching the 28px height and radius of `pill`.
+/// Top-bar quiet transparent ghost utility action pill.
 pub(super) fn action_pill(ui: &mut Ui, text: &str, enabled: bool, min_w: f32) -> egui::Response {
     let g = ui
         .painter()
-        .layout_no_wrap(text.to_string(), font(12.5), TEXT);
-    let w = (g.size().x + 16.0).max(min_w);
+        .layout_no_wrap(text.to_string(), semi(FONT_CONTROL), INK);
+    let pad_x = if min_w > 0.0 && min_w <= 42.0 {
+        10.0
+    } else {
+        18.0
+    };
+    let w = (g.size().x + pad_x).max(min_w);
+    let h = if min_w > 0.0 && min_w <= 42.0 {
+        28.0
+    } else {
+        30.0
+    };
     let (rect, resp) = ui.allocate_exact_size(
-        vec2(w, 28.0),
+        vec2(w, h),
         if enabled {
             Sense::click()
         } else {
@@ -561,20 +742,18 @@ pub(super) fn action_pill(ui: &mut Ui, text: &str, enabled: bool, min_w: f32) ->
     let p = ui.painter();
     let r = CornerRadius::same(theme::RADIUS);
     let fill = if hovered {
-        ACCENT_DIM
-    } else if enabled {
-        CARD
+        SURFACE_HI
     } else {
-        BG_SIDE
+        Color32::TRANSPARENT
     };
     let border = if enabled && resp.has_focus() {
         Stroke::new(1.5, Color32::WHITE)
     } else if hovered {
-        Stroke::new(1.5, ACCENT)
+        Stroke::new(1.0, BORDER_HI)
     } else if enabled {
         Stroke::new(1.0, BORDER)
     } else {
-        Stroke::new(1.0, mix(BG, BORDER, 0.45))
+        Stroke::new(1.0, ROW_LINE)
     };
     p.rect_filled(rect, r, fill);
     p.rect_stroke(rect, r, border, StrokeKind::Inside);
@@ -582,8 +761,14 @@ pub(super) fn action_pill(ui: &mut Ui, text: &str, enabled: bool, min_w: f32) ->
         rect.center(),
         Align2::CENTER_CENTER,
         text,
-        font(12.5),
-        if enabled { TEXT } else { TEXT_DIM },
+        semi(FONT_CONTROL),
+        if hovered {
+            INK
+        } else if enabled {
+            INK2
+        } else {
+            MUTED
+        },
     );
     if enabled {
         resp.on_hover_cursor(CursorIcon::PointingHand)
@@ -592,12 +777,12 @@ pub(super) fn action_pill(ui: &mut Ui, text: &str, enabled: bool, min_w: f32) ->
     }
 }
 
-/// Top-bar Bridge addon status pill (Setup view only, left of Paste comp).
+/// Top-bar quiet ghost Bridge addon status pill (gold dot when pending, green dot when installed).
 pub(super) fn bridge_top_pill(
     ui: &mut Ui,
     status: &BridgeStatus,
     drawer_open: bool,
-    banner_dismissed: bool,
+    _banner_dismissed: bool,
 ) -> egui::Response {
     let (label, tip) = match status {
         BridgeStatus::NotInstalled => (
@@ -623,73 +808,9 @@ pub(super) fn bridge_top_pill(
         status,
         BridgeStatus::Installed { .. } | BridgeStatus::Newer { .. }
     );
-    let highlight_cta = !installed && (drawer_open || !banner_dismissed);
-    let show_dot = installed || !highlight_cta;
-    let g = ui.painter().layout_no_wrap(label.clone(), font(12.5), TEXT);
-    let w = if show_dot {
-        (g.size().x + 28.0).max(76.0)
-    } else {
-        (g.size().x + 16.0).max(76.0)
-    };
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
-    let resp = resp
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(tip);
-    let p = ui.painter();
-    let r = CornerRadius::same(theme::RADIUS);
-
-    let fill = if highlight_cta {
-        if resp.hovered() {
-            mix(ACCENT_DIM, ACCENT, 0.25)
-        } else {
-            ACCENT_DIM
-        }
-    } else if resp.hovered() || drawer_open {
-        CARD_HOVER
-    } else {
-        CARD
-    };
-    let stroke = if resp.has_focus() {
-        Stroke::new(1.5, Color32::WHITE)
-    } else if highlight_cta {
-        Stroke::new(1.0, ACCENT)
-    } else if drawer_open {
-        Stroke::new(1.0, mix(BORDER, GREEN, 0.6))
-    } else if !installed && resp.hovered() {
-        Stroke::new(1.0, ACCENT_DIM)
-    } else {
-        Stroke::new(1.0, BORDER)
-    };
-    p.rect_filled(rect, r, fill);
-    p.rect_stroke(rect, r, stroke, StrokeKind::Inside);
-
-    if show_dot {
-        let text_col = if resp.hovered() { TEXT } else { TEXT_WEAK };
-        let g = p.layout_no_wrap(label, font(12.5), text_col);
-        let dot_col = if installed { GREEN } else { ACCENT };
-        let dot_r = 3.0;
-        let gap = 6.0;
-        let content_w = dot_r * 2.0 + gap + g.size().x;
-        let start_x = rect.center().x - content_w * 0.5;
-        p.circle_filled(egui::pos2(start_x + dot_r, rect.center().y), dot_r, dot_col);
-        p.galley(
-            egui::pos2(
-                start_x + dot_r * 2.0 + gap,
-                rect.center().y - g.size().y * 0.5,
-            ),
-            g,
-            text_col,
-        );
-    } else {
-        p.text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            &label,
-            font(12.5),
-            TEXT,
-        );
-    }
-    resp
+    let dot_col = if installed { STATUS_GREEN } else { GOLD };
+    let resp = ghost_dot_pill(ui, &label, Some(dot_col), drawer_open, false, 76.0);
+    resp.on_hover_text(tip)
 }
 
 pub(super) fn status_dot(ui: &mut Ui, col: Color32) {
@@ -718,7 +839,7 @@ pub(super) fn bridge_status_chip(ui: &mut Ui, status: &BridgeStatus) {
     };
     let g = ui
         .painter()
-        .layout_no_wrap(label.clone(), font_bold(11.0), text_col);
+        .layout_no_wrap(label.clone(), font_bold(FONT_META), text_col);
     let (rect, _) = ui.allocate_exact_size(vec2(g.size().x + 14.0, 22.0), Sense::hover());
     let p = ui.painter();
     let r = CornerRadius::same(4);
@@ -728,7 +849,7 @@ pub(super) fn bridge_status_chip(ui: &mut Ui, status: &BridgeStatus) {
         rect.center(),
         Align2::CENTER_CENTER,
         &label,
-        font_bold(11.0),
+        font_bold(FONT_META),
         text_col,
     );
 }
@@ -737,7 +858,7 @@ pub(super) fn bridge_primary_button(ui: &mut Ui, text: &str) -> egui::Response {
     let fg = text_on(ACCENT);
     let g = ui
         .painter()
-        .layout_no_wrap(text.to_string(), font_bold(12.5), fg);
+        .layout_no_wrap(text.to_string(), font_bold(FONT_CONTROL), fg);
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 18.0, 26.0), Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let p = ui.painter();
@@ -760,7 +881,7 @@ pub(super) fn bridge_primary_button(ui: &mut Ui, text: &str) -> egui::Response {
         rect.center(),
         Align2::CENTER_CENTER,
         text,
-        font_bold(12.5),
+        font_bold(FONT_CONTROL),
         fg,
     );
     resp
@@ -769,48 +890,45 @@ pub(super) fn bridge_primary_button(ui: &mut Ui, text: &str) -> egui::Response {
 pub(super) fn bridge_secondary_button(ui: &mut Ui, text: &str) -> egui::Response {
     let g = ui
         .painter()
-        .layout_no_wrap(text.to_string(), font(12.5), TEXT);
+        .layout_no_wrap(text.to_string(), font(FONT_CONTROL), TEXT);
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 16.0, 26.0), Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let p = ui.painter();
     let r = CornerRadius::same(theme::RADIUS);
-    let fill = if resp.hovered() {
-        CARD_HOVER
-    } else {
-        mix(CARD, CARD_HOVER, 0.45)
-    };
+    let fill = if resp.hovered() { SURFACE_HI } else { SURFACE2 };
     let border = if resp.has_focus() {
         Stroke::new(1.5, Color32::WHITE)
     } else if resp.hovered() {
-        Stroke::new(1.0, ACCENT)
+        Stroke::new(1.0, BORDER_HI)
     } else {
         Stroke::new(1.0, BORDER)
     };
     p.rect_filled(rect, r, fill);
     p.rect_stroke(rect, r, border, StrokeKind::Inside);
-    p.text(rect.center(), Align2::CENTER_CENTER, text, font(12.5), TEXT);
+    p.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        text,
+        font(FONT_CONTROL),
+        TEXT,
+    );
     resp
 }
 
 pub(super) fn bridge_disabled_button(ui: &mut Ui, text: &str) -> egui::Response {
     let g = ui
         .painter()
-        .layout_no_wrap(text.to_string(), font(12.5), TEXT_DIM);
+        .layout_no_wrap(text.to_string(), font(FONT_CONTROL), TEXT_DIM);
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 16.0, 26.0), Sense::hover());
     let p = ui.painter();
     let r = CornerRadius::same(theme::RADIUS);
-    p.rect_filled(rect, r, BG_SIDE);
-    p.rect_stroke(
-        rect,
-        r,
-        Stroke::new(1.0, mix(BG, BORDER, 0.45)),
-        StrokeKind::Inside,
-    );
+    p.rect_filled(rect, r, WELL);
+    p.rect_stroke(rect, r, Stroke::new(1.0, ROW_LINE), StrokeKind::Inside);
     p.text(
         rect.center(),
         Align2::CENTER_CENTER,
         text,
-        font(12.5),
+        font(FONT_CONTROL),
         TEXT_DIM,
     );
     resp
@@ -836,7 +954,7 @@ pub(super) fn bridge_dismiss_button(ui: &mut Ui) -> egui::Response {
         rect.center(),
         Align2::CENTER_CENTER,
         "×",
-        font_bold(15.0),
+        font_bold(FONT_TITLE),
         col,
     );
     resp
@@ -846,7 +964,7 @@ pub(super) fn bridge_dismiss_button(ui: &mut Ui) -> egui::Response {
 pub(super) fn update_top_pill(ui: &mut Ui, label: &str, drawer_open: bool) -> egui::Response {
     let g = ui
         .painter()
-        .layout_no_wrap(label.to_string(), font_bold(12.5), TEXT);
+        .layout_no_wrap(label.to_string(), font_bold(FONT_CONTROL), TEXT);
     let w = g.size().x + 28.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
@@ -878,16 +996,16 @@ pub(super) fn update_top_pill(ui: &mut Ui, label: &str, drawer_open: bool) -> eg
 
 pub(super) fn version_transition_chip(ui: &mut Ui, from_ver: &str, to_ver: &str) {
     let mut job = LayoutJob::default();
-    let mono = FontId::new(12.0, FontFamily::Monospace);
+    let mono_font = mono(FONT_META);
     job.append(
         &format!("v{from_ver} -> "),
         0.0,
-        egui::TextFormat::simple(mono.clone(), TEXT_WEAK),
+        egui::TextFormat::simple(mono_font.clone(), TEXT_WEAK),
     );
     job.append(
         &format!("v{to_ver}"),
         0.0,
-        egui::TextFormat::simple(mono, ACCENT),
+        egui::TextFormat::simple(mono_font, ACCENT),
     );
     let galley = ui.painter().layout_job(job);
     let (rect, _) = ui.allocate_exact_size(vec2(galley.size().x + 12.0, 22.0), Sense::hover());
@@ -906,7 +1024,7 @@ pub(super) fn update_primary_button(ui: &mut Ui, text: &str) -> egui::Response {
     let fg = text_on(ACCENT);
     let g = ui
         .painter()
-        .layout_no_wrap(text.to_string(), font_bold(12.5), fg);
+        .layout_no_wrap(text.to_string(), font_bold(FONT_CONTROL), fg);
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 20.0, 28.0), Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let p = ui.painter();
@@ -929,7 +1047,7 @@ pub(super) fn update_primary_button(ui: &mut Ui, text: &str) -> egui::Response {
         rect.center(),
         Align2::CENTER_CENTER,
         text,
-        font_bold(12.5),
+        font_bold(FONT_CONTROL),
         fg,
     );
     resp
@@ -975,8 +1093,8 @@ pub(super) fn paint_bottom_scroll_fade(painter: &egui::Painter, rect: Rect) {
         return;
     }
     let top_y = rect.bottom() - fade_h;
-    let transparent = Color32::from_rgba_unmultiplied(BG.r(), BG.g(), BG.b(), 0);
-    let opaque = Color32::from_rgba_unmultiplied(BG.r(), BG.g(), BG.b(), 235);
+    let transparent = Color32::from_rgba_unmultiplied(SURFACE.r(), SURFACE.g(), SURFACE.b(), 0);
+    let opaque = Color32::from_rgba_unmultiplied(SURFACE.r(), SURFACE.g(), SURFACE.b(), 235);
     let mut mesh = egui::Mesh::default();
     let uv = egui::epaint::WHITE_UV;
     mesh.vertices.push(egui::epaint::Vertex {
@@ -1045,9 +1163,9 @@ pub(super) fn format_enemy_intel_tooltip(team: &Team) -> String {
 
 pub(super) fn enemy_threat_badge(ui: &mut Ui, text: &str, highlight: bool) -> egui::Response {
     let f = if highlight {
-        font_bold(11.0)
+        font_bold(FONT_META)
     } else {
-        font(11.0)
+        font(FONT_META)
     };
     let text_col = if highlight { ACCENT } else { TEXT_WEAK };
     let g = ui
@@ -1056,12 +1174,8 @@ pub(super) fn enemy_threat_badge(ui: &mut Ui, text: &str, highlight: bool) -> eg
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 12.0, 20.0), Sense::hover());
     let p = ui.painter();
     let r = CornerRadius::same(4);
-    let fill = if highlight {
-        mix(BG, ACCENT, 0.16)
-    } else {
-        BG_SIDE
-    };
-    let border = if highlight { ACCENT_DIM } else { BORDER };
+    let fill = if highlight { ORANGE_BG } else { WELL };
+    let border = if highlight { ORANGE } else { BORDER };
     p.rect_filled(rect, r, fill);
     p.rect_stroke(rect, r, Stroke::new(1.0, border), StrokeKind::Inside);
     p.text(rect.center(), Align2::CENTER_CENTER, text, f, text_col);
@@ -1075,46 +1189,42 @@ pub(super) fn enemy_counter_chip(
     active: bool,
 ) -> egui::Response {
     let text = format!("{label} {count}");
-    let f = if active { font_bold(12.0) } else { font(12.0) };
-    let g = ui.painter().layout_no_wrap(text.clone(), f.clone(), TEXT);
+    let f = semi(FONT_META);
+    let g = ui.painter().layout_no_wrap(text.clone(), f.clone(), INK);
     let (rect, resp) =
-        ui.allocate_exact_size(vec2((g.size().x + 14.0).max(68.0), 22.0), Sense::click());
+        ui.allocate_exact_size(vec2((g.size().x + 16.0).max(70.0), 26.0), Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let p = ui.painter();
-    let r = CornerRadius::same(4);
+    let r = CornerRadius::same(5);
     let fill = if active {
         if resp.hovered() {
-            mix(BG, ACCENT, 0.36)
+            mix(ORANGE_BG, ORANGE, 0.22)
         } else {
-            mix(BG, ACCENT, 0.24)
+            ORANGE_BG
         }
     } else if resp.hovered() {
-        CARD_HOVER
+        SURFACE_HI
     } else {
-        BG_SIDE
+        WELL
     };
     let stroke = if resp.has_focus() {
         Stroke::new(1.5, Color32::WHITE)
     } else if active {
-        Stroke::new(1.2, ACCENT)
+        Stroke::new(1.0, ORANGE)
     } else if resp.hovered() {
-        Stroke::new(1.0, ACCENT_DIM)
+        Stroke::new(1.0, BORDER_HI)
     } else {
         Stroke::new(1.0, BORDER)
     };
     p.rect_filled(rect, r, fill);
     p.rect_stroke(rect, r, stroke, StrokeKind::Inside);
-    let text_col = if active || resp.hovered() {
-        Color32::WHITE
-    } else {
-        TEXT_WEAK
-    };
+    let text_col = if active || resp.hovered() { INK } else { INK2 };
     p.text(rect.center(), Align2::CENTER_CENTER, &text, f, text_col);
     resp
 }
 
 pub(super) fn small_button(ui: &mut Ui, text: &str, enabled: bool) -> egui::Response {
-    small_button_sized(ui, text, enabled, 25.0)
+    small_button_sized(ui, text, enabled, 26.0)
 }
 
 pub(super) fn small_button_sized(
@@ -1123,11 +1233,15 @@ pub(super) fn small_button_sized(
     enabled: bool,
     height: f32,
 ) -> egui::Response {
-    let font_sz = if height <= 22.0 { 11.5 } else { 12.5 };
-    let pad_x = if height <= 22.0 { 12.0 } else { 16.0 };
+    let font_sz = if height <= 22.0 {
+        FONT_META
+    } else {
+        FONT_CONTROL
+    };
+    let pad_x = if height <= 22.0 { 12.0 } else { 18.0 };
     let g = ui
         .painter()
-        .layout_no_wrap(text.to_string(), font(font_sz), TEXT);
+        .layout_no_wrap(text.to_string(), semi(font_sz), INK);
     let (rect, resp) = ui.allocate_exact_size(
         vec2(g.size().x + pad_x, height),
         if enabled {
@@ -1138,22 +1252,20 @@ pub(super) fn small_button_sized(
     );
     let hovered = enabled && resp.hovered();
     let p = ui.painter();
-    let r = CornerRadius::same(5);
+    let r = CornerRadius::same(theme::RADIUS);
     let fill = if hovered {
-        ACCENT_DIM
+        SURFACE_HI
     } else if enabled {
-        CARD
+        SURFACE
     } else {
-        BG_SIDE
+        WELL
     };
     let border = if enabled && resp.has_focus() {
         Stroke::new(1.5, Color32::WHITE)
-    } else if hovered {
-        Stroke::new(1.5, ACCENT)
     } else if enabled {
-        Stroke::new(1.0, BORDER)
+        Stroke::new(1.0, BORDER_HI)
     } else {
-        Stroke::new(1.0, mix(BG, BORDER, 0.45))
+        Stroke::new(1.0, ROW_LINE)
     };
     p.rect_filled(rect, r, fill);
     p.rect_stroke(rect, r, border, StrokeKind::Inside);
@@ -1161,8 +1273,8 @@ pub(super) fn small_button_sized(
         rect.center(),
         Align2::CENTER_CENTER,
         text,
-        font(font_sz),
-        if enabled { TEXT } else { TEXT_DIM },
+        semi(font_sz),
+        if enabled { INK } else { MUTED },
     );
     if enabled {
         resp.on_hover_cursor(CursorIcon::PointingHand)
@@ -1174,9 +1286,9 @@ pub(super) fn small_button_sized(
 pub(super) fn section_title(ui: &mut Ui, text: &str) {
     ui.label(
         egui::RichText::new(text)
-            .font(font_bold(11.5))
-            .color(TEXT_WEAK)
-            .extra_letter_spacing(1.1),
+            .font(font_bold(FONT_META))
+            .color(INK)
+            .extra_letter_spacing(0.8),
     );
     section_rule(ui);
 }
@@ -1184,15 +1296,15 @@ pub(super) fn section_title(ui: &mut Ui, text: &str) {
 pub(super) fn section_title_inline(ui: &mut Ui, text: &str) {
     ui.label(
         egui::RichText::new(text)
-            .font(font_bold(11.5))
-            .color(TEXT_WEAK)
-            .extra_letter_spacing(1.1),
+            .font(font_bold(FONT_META))
+            .color(INK)
+            .extra_letter_spacing(0.8),
     );
 }
 
 pub(super) fn section_rule(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::ZERO, BORDER);
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, ROW_LINE);
     ui.add_space(2.0);
 }
 

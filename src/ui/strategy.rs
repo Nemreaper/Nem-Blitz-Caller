@@ -15,13 +15,13 @@ use crate::session::{
 };
 use crate::strategy::Side;
 use crate::theme::{
-    self, ACCENT, ACCENT_DIM, BORDER, CARD, GREEN, HORDE, TEXT, TEXT_DIM, TEXT_WEAK, font,
-    font_bold, mix,
+    self, ACCENT, CARD, FONT_HERO, FONT_META, FONT_TITLE, GREEN, HORDE, INK, INK2, ORANGE,
+    ORANGE_BG, ROW_LINE, TEXT, TEXT_DIM, TEXT_WEAK, display, font, font_bold, mix, monob,
 };
 
 use super::widgets::{
-    CardState, bridge_dismiss_button, card, clear_focus, compact_copied_card,
-    format_enemy_intel_tooltip, paint_bottom_scroll_fade, pill, quick_tile_dense, section_rule,
+    CardState, bridge_dismiss_button, card, clear_focus, compact_copied_card, faction_pill,
+    format_enemy_intel_tooltip, paint_bottom_scroll_fade, quick_tile_dense, section_rule,
     section_title, section_title_inline, small_button, small_button_sized, status_badge,
     waiting_note,
 };
@@ -239,23 +239,26 @@ impl BlitzApp {
                 });
             } else {
                 ui.horizontal(|ui| {
-                    let title_sz = if avail_w < 360.0 { 14.5 } else { 18.5 };
-                    let code_sz = if avail_w < 360.0 { 15.5 } else { 19.5 };
+                    let title_sz = if avail_w < 360.0 {
+                        FONT_TITLE
+                    } else {
+                        FONT_HERO
+                    };
                     let mut title_job = LayoutJob::default();
                     title_job.append(
                         self.session.map().code(),
                         0.0,
-                        egui::TextFormat::simple(font_bold(code_sz), ACCENT),
+                        egui::TextFormat::simple(monob(title_sz), INK2),
                     );
                     title_job.append(
                         if avail_w < 360.0 { " " } else { "  " },
                         0.0,
-                        egui::TextFormat::simple(font(title_sz), TEXT),
+                        egui::TextFormat::simple(display(title_sz), INK),
                     );
                     title_job.append(
                         self.session.map().name(),
                         0.0,
-                        egui::TextFormat::simple(font_bold(title_sz), TEXT),
+                        egui::TextFormat::simple(display(title_sz), INK),
                     );
                     ui.label(title_job);
 
@@ -307,8 +310,8 @@ impl BlitzApp {
             let mut do_dismiss = false;
             ui.allocate_ui(vec2(header_w, 0.0), |ui| {
                 Frame::new()
-                    .fill(mix(CARD, ACCENT, 0.14))
-                    .stroke(Stroke::new(1.0, ACCENT))
+                    .fill(ORANGE_BG)
+                    .stroke(Stroke::new(1.0, ORANGE))
                     .corner_radius(CornerRadius::same(4))
                     .inner_margin(Margin::symmetric(8, 4))
                     .show(ui, |ui| {
@@ -319,7 +322,7 @@ impl BlitzApp {
                             } else {
                                 format!("Partial watch import ({incoming}/{MAX_TEAM}) skipped — keep current {current}/{MAX_TEAM}?")
                             };
-                            ui.label(egui::RichText::new(label).font(font_bold(11.5)).color(TEXT));
+                            ui.label(egui::RichText::new(label).font(font_bold(FONT_META)).color(TEXT));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
                                 let dismiss_resp =
@@ -350,14 +353,23 @@ impl BlitzApp {
         }
 
         if let Some((msg, is_err, _)) = &self.status_notice {
-            let col = if *is_err { HORDE } else { ACCENT };
+            let col = if *is_err { HORDE } else { ORANGE };
+            let fill = if *is_err {
+                mix(CARD, HORDE, 0.16)
+            } else {
+                ORANGE_BG
+            };
             Frame::new()
-                .fill(mix(CARD, col, 0.14))
+                .fill(fill)
                 .stroke(Stroke::new(1.0, col))
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(Margin::symmetric(8, 3))
                 .show(ui, |ui| {
-                    ui.label(egui::RichText::new(msg).font(font_bold(11.5)).color(TEXT));
+                    ui.label(
+                        egui::RichText::new(msg)
+                            .font(font_bold(FONT_META))
+                            .color(TEXT),
+                    );
                 });
             ui.add_space(4.0);
         }
@@ -432,13 +444,14 @@ impl BlitzApp {
                     if self.session.plan().sections.len() > 3 {
                         ui.horizontal(|ui| {
                             let mut qjob = LayoutJob::default();
-                            let mut title_fmt = egui::TextFormat::simple(font_bold(11.5), TEXT_WEAK);
-                            title_fmt.extra_letter_spacing = 1.1;
+                            let mut title_fmt =
+                                egui::TextFormat::simple(font_bold(FONT_META), INK);
+                            title_fmt.extra_letter_spacing = 0.8;
                             qjob.append("QUICK CALLS", 0.0, title_fmt);
                             qjob.append(
                                 &format!("   keys 1–{max_quick_key} (focused) · repeatable"),
                                 0.0,
-                                egui::TextFormat::simple(font(11.0), TEXT_DIM),
+                                egui::TextFormat::simple(font(FONT_META), TEXT_DIM),
                             );
                             ui.label(qjob);
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -621,7 +634,7 @@ impl BlitzApp {
                         );
                     }
                 }
-                ui.add_space(6.0);
+                ui.add_space(10.0);
             });
             #[cfg(test)]
             if self.match_view {
@@ -647,7 +660,7 @@ impl BlitzApp {
             let sep_pad = if compact_cards { 1.0 } else { 3.0 };
             ui.add_space(sep_pad);
             let (sep, _) = ui.allocate_exact_size(vec2(dock_w, 1.0), Sense::hover());
-            ui.painter().rect_filled(sep, CornerRadius::ZERO, BORDER);
+            ui.painter().rect_filled(sep, CornerRadius::ZERO, ROW_LINE);
             ui.add_space(sep_pad);
         });
 
@@ -671,7 +684,7 @@ impl BlitzApp {
                             };
                             ui.label(
                                 egui::RichText::new(format!("Copied: {shown}"))
-                                    .font(font_bold(11.0))
+                                    .font(font_bold(FONT_META))
                                     .color(GREEN),
                             )
                             .on_hover_text(lbl);
@@ -685,7 +698,7 @@ impl BlitzApp {
                             };
                             ui.label(
                                 egui::RichText::new(format!("Last: {shown}"))
-                                    .font(font(11.0))
+                                    .font(font(FONT_META))
                                     .color(mix(TEXT_WEAK, GREEN, 0.75)),
                             )
                             .on_hover_text(lbl);
@@ -697,7 +710,11 @@ impl BlitzApp {
                             } else {
                                 format!("keys 1–{max_quick_key} (focused) · repeatable")
                             };
-                            ui.label(egui::RichText::new(hint).font(font(11.0)).color(TEXT_DIM));
+                            ui.label(
+                                egui::RichText::new(hint)
+                                    .font(font(FONT_META))
+                                    .color(TEXT_DIM),
+                            );
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let toggle_lbl = if self.quick_dock_open { "Hide" } else { "Show" };
@@ -844,10 +861,10 @@ impl BlitzApp {
         let prefix_text = "ENEMY";
         let prefix_g =
             ui.painter()
-                .layout_no_wrap(prefix_text.to_string(), font_bold(10.5), ACCENT);
+                .layout_no_wrap(prefix_text.to_string(), font_bold(FONT_META), ACCENT);
         let body_x_offset = pad_x + prefix_g.size().x + 8.0;
         let max_body_w = (width - body_x_offset - pad_x).max(40.0);
-        let body_font = font(11.5);
+        let body_font = font(FONT_META);
 
         let measure = |s: &str| -> f32 {
             ui.painter()
@@ -892,8 +909,8 @@ impl BlitzApp {
         let (rect, resp) = ui.allocate_exact_size(vec2(width, bar_h), Sense::hover());
         let p = ui.painter();
         let r = CornerRadius::same(4);
-        p.rect_filled(rect, r, mix(CARD, ACCENT, 0.08));
-        p.rect_stroke(rect, r, Stroke::new(1.0, ACCENT_DIM), StrokeKind::Inside);
+        p.rect_filled(rect, r, ORANGE_BG);
+        p.rect_stroke(rect, r, Stroke::new(1.0, ORANGE), StrokeKind::Inside);
         p.galley(
             egui::pos2(
                 rect.left() + pad_x,
@@ -989,7 +1006,7 @@ impl BlitzApp {
                 (Side::Alliance, a_lbl, theme::ALLIANCE),
                 (Side::Horde, h_lbl, theme::HORDE),
             ] {
-                let resp = pill(
+                let resp = faction_pill(
                     ui,
                     lbl,
                     self.session.side() == side,
