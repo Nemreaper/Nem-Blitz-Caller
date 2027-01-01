@@ -2,6 +2,11 @@
 
 All notable changes to **Nem: Blitz Caller** are documented in this file.
 
+## [1.1.4] - 2027-01-01
+
+### App Icons
+- **U2 Bold Bolt Icon Bundle:** Updated the desktop app icon assets (`AppIcon.png`, `icon.ico`, `icon_256.png`, and embedded `64x64` runtime RGBA icon) to the U2 Bold Bolt icon bundle across Windows and macOS.
+
 ## [1.1.3] - 2026-12-30
 
 ### In-App Self-Updater & Windows Shell
